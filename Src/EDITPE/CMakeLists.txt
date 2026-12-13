@@ -1,0 +1,70 @@
+cmake_minimum_required(VERSION 3.21)
+project(EDITPE LANGUAGES NONE)
+
+set(EDITPE_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/obj")
+file(MAKE_DIRECTORY "${EDITPE_OBJ_DIR}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+
+set(EDITPE_AOPTS
+    -c -coff -Cx -nologo -nomlib
+    -D?FLAT=1
+    "-I${CMAKE_SOURCE_DIR}/Include"
+    "-I${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+# 1. EditPE.exe
+set(EDITPE_OBJ "${EDITPE_OBJ_DIR}/EDITPE.OBJ")
+set(EDITPE_EXE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/EditPE.exe")
+set(EDITPE_ERRNO_SHIM "${CMAKE_CURRENT_BINARY_DIR}/editpe_errno_shim.c")
+file(WRITE "${EDITPE_ERRNO_SHIM}" "int errno = 0;\n")
+
+add_custom_command(
+    OUTPUT "${EDITPE_OBJ}"
+    COMMAND "${UASM_COMPILER}" ${EDITPE_AOPTS} -Fo "${EDITPE_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/EDITPE.ASM"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/EDITPE.ASM"
+    COMMENT "Assembling EDITPE: EDITPE.ASM -> EDITPE.OBJ"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${EDITPE_EXE}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    COMMAND "${CLANG_COMPILER}" "${EDITPE_OBJ}" "${EDITPE_ERRNO_SHIM}"
+            -o "${EDITPE_EXE}"
+            -lkernel32 -lmsvcrt -mconsole -m32
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${EDITPE_OBJ}" "${EDITPE_ERRNO_SHIM}" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Linking EditPE.exe via dynamically injected Clang..."
+    VERBATIM
+)
+
+add_custom_target(EDITPE ALL DEPENDS "${EDITPE_EXE}")
+set(HX_EDITPE_EXE "${EDITPE_EXE}" CACHE INTERNAL "Path to EditPE executable")
+
+# 2. ExtrMZ.exe
+set(EXTRMZ_OBJ "${EDITPE_OBJ_DIR}/EXTRMZ.OBJ")
+set(EXTRMZ_EXE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/ExtrMZ.exe")
+
+add_custom_command(
+    OUTPUT "${EXTRMZ_OBJ}"
+    COMMAND "${UASM_COMPILER}" ${EDITPE_AOPTS} -Fo "${EXTRMZ_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/EXTRMZ.ASM"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/EXTRMZ.ASM"
+    COMMENT "Assembling EXTRMZ: EXTRMZ.ASM -> EXTRMZ.OBJ"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${EXTRMZ_EXE}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    COMMAND "${CLANG_COMPILER}" "${EXTRMZ_OBJ}" "${EDITPE_ERRNO_SHIM}"
+            -o "${EXTRMZ_EXE}"
+            -lkernel32 -lmsvcrt -mconsole -m32
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${EXTRMZ_OBJ}" "${EDITPE_ERRNO_SHIM}" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Linking ExtrMZ.exe via dynamically injected Clang..."
+    VERBATIM
+)
+
+add_custom_target(EXTRMZ ALL DEPENDS "${EXTRMZ_EXE}")
+set(HX_EXTRMZ_EXE "${EXTRMZ_EXE}" CACHE INTERNAL "Path to ExtrMZ executable")

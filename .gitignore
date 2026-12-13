@@ -1,0 +1,9 @@
+# Build output directory
+/build/
+
+# Local verification scripts (kept out of upstream-aligned repo tree)
+/tests/
+
+# Local IDE and agent configuration
+.vscode/
+/.antigravityrules

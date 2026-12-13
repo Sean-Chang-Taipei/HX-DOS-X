@@ -1,0 +1,122 @@
+cmake_minimum_required(VERSION 3.21)
+project(HXHELP LANGUAGES NONE)
+
+set(HXHELP_REL_DIR   "${CMAKE_CURRENT_BINARY_DIR}/RELEASE")
+set(HXHELP_REL16_DIR "${CMAKE_CURRENT_BINARY_DIR}/REL16")
+file(MAKE_DIRECTORY "${HXHELP_REL_DIR}" "${HXHELP_REL16_DIR}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+
+set(HXHELP_COMMON_DEPS
+    "${CMAKE_CURRENT_SOURCE_DIR}/hxhelp.inc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/RMDBGHLP.INC"
+    "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.INC"
+    "${CMAKE_CURRENT_LIST_FILE}"
+)
+
+# ============================================================
+# 1. 32-bit DOS-PE: HXHELP.EXE
+# ============================================================
+set(HXHELP32_AOPTS
+    -c -coff -nologo -D?FLAT=1 -D?V19=1 -D?DEBUGLEVEL=0 -Sg -nomlib
+    "-I${CMAKE_SOURCE_DIR}/Include"
+    "-I${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+set(HXHELP_OBJ   "${HXHELP_REL_DIR}/HXHELP.OBJ")
+set(PRIVPROF_OBJ "${HXHELP_REL_DIR}/PrivProf.OBJ")
+set(HXHELP_EXE   "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/HXHELP.EXE")
+set(DPMILD32_BIN "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/DPMILD32.BIN")
+
+add_custom_command(
+    OUTPUT "${HXHELP_OBJ}"
+    COMMAND "${UASM_COMPILER}" ${HXHELP32_AOPTS}
+            -Fo "${HXHELP_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/HXHELP.ASM"
+    WORKING_DIRECTORY "${HXHELP_REL_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/HXHELP.ASM" ${HXHELP_COMMON_DEPS}
+    COMMENT "Assembling HXHELP (32-bit): HXHELP.ASM -> HXHELP.OBJ"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${PRIVPROF_OBJ}"
+    COMMAND "${UASM_COMPILER}" ${HXHELP32_AOPTS}
+            -Fo "${PRIVPROF_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/PrivProf.asm"
+    WORKING_DIRECTORY "${HXHELP_REL_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/PrivProf.asm" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Assembling HXHELP (32-bit): PrivProf.asm -> PrivProf.OBJ"
+    VERBATIM
+)
+
+set(HXHELP32_RSP "${HXHELP_REL_DIR}/link.rsp")
+file(WRITE "${HXHELP32_RSP}"
+"format win pe hx ru console\nname HXHELP.EXE\nfile HXHELP.OBJ, PrivProf.OBJ\nop q, offset=0x3E0000, stack=0x2000, heap=0x1000, map=HXHELP.MAP, stub=DPMILD32.BIN\n"
+)
+
+add_custom_command(
+    OUTPUT "${HXHELP_EXE}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DPMILD32_BIN}" "${HXHELP_REL_DIR}/DPMILD32.BIN"
+    COMMAND "${JWLINK_COMPILER}" "@link.rsp"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HXHELP_REL_DIR}/HXHELP.EXE" "${HXHELP_EXE}"
+    WORKING_DIRECTORY "${HXHELP_REL_DIR}"
+    DEPENDS "${HXHELP_OBJ}" "${PRIVPROF_OBJ}" "${DPMILD32_BIN}" DPMILDR
+            "${HXHELP32_RSP}" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Linking HXHELP.EXE via JWlink"
+    VERBATIM
+)
+
+# ============================================================
+# 2. 16-bit DPMI NE: HXHELP16.EXE
+# ============================================================
+set(HXHELP16_AOPTS
+    -c -nologo -Sg -nomlib -D?V19=1 -D?FLAT=0 -D?NE=1 -D?DEBUGLEVEL=0
+    "-I${CMAKE_SOURCE_DIR}/Include"
+    "-I${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+set(HXHELP16_OBJ   "${HXHELP_REL16_DIR}/HXHELP16.OBJ")
+set(PRIVPROF16_OBJ "${HXHELP_REL16_DIR}/PrivProf.OBJ")
+set(HXHELP16_EXE   "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/HXHELP16.EXE")
+set(DPMILD16_BIN   "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/DPMILD16.BIN")
+
+add_custom_command(
+    OUTPUT "${HXHELP16_OBJ}"
+    COMMAND "${UASM_COMPILER}" ${HXHELP16_AOPTS}
+            -Fo "${HXHELP16_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/HXHELP.ASM"
+    WORKING_DIRECTORY "${HXHELP_REL16_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/HXHELP.ASM" ${HXHELP_COMMON_DEPS}
+    COMMENT "Assembling HXHELP (16-bit): HXHELP.ASM -> HXHELP16.OBJ"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${PRIVPROF16_OBJ}"
+    COMMAND "${UASM_COMPILER}" ${HXHELP16_AOPTS}
+            -Fo "${PRIVPROF16_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/PrivProf.asm"
+    WORKING_DIRECTORY "${HXHELP_REL16_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/PrivProf.asm" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Assembling HXHELP (16-bit): PrivProf.asm -> PrivProf.OBJ"
+    VERBATIM
+)
+
+set(HXHELP16_RSP "${HXHELP_REL16_DIR}/link.rsp")
+file(WRITE "${HXHELP16_RSP}"
+"format win dpmi\nfile HXHELP16.OBJ, PrivProf.OBJ\nname HXHELP16.EXE\nop q, map=HXHELP16.MAP\nOP MODNAME=HXHP16\nOP STUB=DPMILD16.BIN\nOP STACK=2048\nOP PROTMODE\nOP ALIGN=16\nOP DESCRIPTION \"HX 16-bit trap helper\"\nSEGMENT type code fixed\nSEGMENT type data fixed\n"
+)
+
+add_custom_command(
+    OUTPUT "${HXHELP16_EXE}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DPMILD16_BIN}" "${HXHELP_REL16_DIR}/DPMILD16.BIN"
+    COMMAND "${JWLINK_COMPILER}" "@link.rsp"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HXHELP_REL16_DIR}/HXHELP16.EXE" "${HXHELP16_EXE}"
+    WORKING_DIRECTORY "${HXHELP_REL16_DIR}"
+    DEPENDS "${HXHELP16_OBJ}" "${PRIVPROF16_OBJ}" "${DPMILD16_BIN}" DPMILDR
+            "${HXHELP16_RSP}" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Linking HXHELP16.EXE via JWlink"
+    VERBATIM
+)
+
+add_custom_target(HXHELP ALL DEPENDS
+    "${HXHELP_EXE}"
+    "${HXHELP16_EXE}"
+)

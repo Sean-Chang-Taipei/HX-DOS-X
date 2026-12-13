@@ -1,0 +1,116 @@
+cmake_minimum_required(VERSION 3.21)
+project(MZSUPP LANGUAGES NONE)
+
+set(MZSUPP_REL_DIR "${CMAKE_CURRENT_BINARY_DIR}/RELEASE")
+set(MZSUPP_STUB_DIR "${CMAKE_CURRENT_BINARY_DIR}/STUB")
+file(MAKE_DIRECTORY "${MZSUPP_REL_DIR}" "${MZSUPP_STUB_DIR}" "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}")
+
+set(MZSUPP_AOPTS
+    -c -nologo -Sg -nomlib
+    "-I${CMAKE_SOURCE_DIR}/Include"
+    "-I${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+set(MZSUPP_COMMON_DEPS
+    "${CMAKE_CURRENT_SOURCE_DIR}/JMPPM32.INC"
+    "${CMAKE_CURRENT_SOURCE_DIR}/PROTMODE.INC"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Loadsrvr.inc"
+    "${CMAKE_CURRENT_LIST_FILE}"
+)
+
+set(MZSUPP_LIB_SRCS
+    Getcmdl.asm
+    Getenv.asm
+    Loadsrvr.asm
+    Movehigh.asm
+    STKSIZE.ASM
+    LOADEXT.ASM
+    LOADPE.ASM
+)
+
+set(MZSUPP_STANDALONE_SRCS
+    Jmppm32.asm
+    DEFSTACK.ASM
+    Dmysrvr.asm
+    DMYMOVE.ASM
+    InitPM.ASM
+)
+
+set(_LIB_OBJ_PATHS)
+set(_PLUS_OBJS)
+foreach(_ASM_FILE IN LISTS MZSUPP_LIB_SRCS)
+    get_filename_component(_STEM "${_ASM_FILE}" NAME_WE)
+    set(_OBJ_NAME "${_STEM}.OBJ")
+    set(_OBJ_PATH "${MZSUPP_REL_DIR}/${_OBJ_NAME}")
+    add_custom_command(
+        OUTPUT "${_OBJ_PATH}"
+        COMMAND "${UASM_COMPILER}" ${MZSUPP_AOPTS}
+                -Fo "${_OBJ_PATH}" "${CMAKE_CURRENT_SOURCE_DIR}/${_ASM_FILE}"
+        WORKING_DIRECTORY "${MZSUPP_REL_DIR}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${_ASM_FILE}" ${MZSUPP_COMMON_DEPS}
+        COMMENT "Assembling MZSUPP: ${_ASM_FILE} -> RELEASE/${_OBJ_NAME}"
+        VERBATIM
+    )
+    list(APPEND _LIB_OBJ_PATHS "${_OBJ_PATH}")
+    list(APPEND _PLUS_OBJS "+${_OBJ_NAME}")
+endforeach()
+
+set(_STANDALONE_OBJ_PATHS)
+foreach(_ASM_FILE IN LISTS MZSUPP_STANDALONE_SRCS)
+    get_filename_component(_STEM "${_ASM_FILE}" NAME_WE)
+    set(_OBJ_NAME "${_STEM}.OBJ")
+    set(_OBJ_PATH "${MZSUPP_REL_DIR}/${_OBJ_NAME}")
+    add_custom_command(
+        OUTPUT "${_OBJ_PATH}"
+        COMMAND "${UASM_COMPILER}" ${MZSUPP_AOPTS}
+                -Fo "${_OBJ_PATH}" "${CMAKE_CURRENT_SOURCE_DIR}/${_ASM_FILE}"
+        WORKING_DIRECTORY "${MZSUPP_REL_DIR}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${_ASM_FILE}" ${MZSUPP_COMMON_DEPS}
+        COMMENT "Assembling MZSUPP standalone: ${_ASM_FILE} -> RELEASE/${_OBJ_NAME}"
+        VERBATIM
+    )
+    list(APPEND _STANDALONE_OBJ_PATHS "${_OBJ_PATH}")
+endforeach()
+
+set(MZSUPP_REL_LIB "${MZSUPP_REL_DIR}/JMPPM32.LIB")
+set(MZSUPP_OUT_LIB "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/JMPPM32.LIB")
+
+add_custom_command(
+    OUTPUT "${MZSUPP_REL_LIB}"
+    COMMAND "${JWLIB_COMPILER}" -q -b -n JMPPM32.LIB ${_PLUS_OBJS}
+    WORKING_DIRECTORY "${MZSUPP_REL_DIR}"
+    DEPENDS ${_LIB_OBJ_PATHS} "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Archiving MZSUPP: JMPPM32.LIB"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${MZSUPP_OUT_LIB}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MZSUPP_REL_LIB}" "${MZSUPP_OUT_LIB}"
+    WORKING_DIRECTORY "${MZSUPP_REL_DIR}"
+    DEPENDS "${MZSUPP_REL_LIB}" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Publishing MZSUPP: build_out/lib/JMPPM32.LIB"
+    VERBATIM
+)
+
+set(MZSUPP_STUB_LOADSRVR_OBJ "${MZSUPP_STUB_DIR}/Loadsrvr.OBJ")
+add_custom_command(
+    OUTPUT "${MZSUPP_STUB_LOADSRVR_OBJ}"
+    COMMAND "${UASM_COMPILER}" ${MZSUPP_AOPTS} -D?HDPMI=1
+            "-I${CMAKE_CURRENT_BINARY_DIR}"
+            -Fo "${MZSUPP_STUB_LOADSRVR_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/Loadsrvr.asm"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Loadsrvr.asm"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Loadsrvr.inc"
+            "${HX_HDPMI32_INC}" HDPMI
+            "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Assembling MZSUPP (STUB): Loadsrvr.asm -> STUB/Loadsrvr.OBJ"
+    VERBATIM
+)
+
+add_custom_target(MZSUPP ALL DEPENDS
+    "${MZSUPP_OUT_LIB}"
+    ${_STANDALONE_OBJ_PATHS}
+    "${MZSUPP_STUB_LOADSRVR_OBJ}"
+)

@@ -1,0 +1,14 @@
+LIBRARY TEST
+EXPORTS
+ "_AccessCheck@32"
+ "_AccessCheckAndAuditAlarmA@44"
+ "_AccessCheckAndAuditAlarmW@44"
+ "_AccessCheckByType@44"
+ "_AccessCheckByTypeAndAuditAlarmA@64"
+ "_AccessCheckByTypeAndAuditAlarmW@64"
+ "_AccessCheckByTypeResultList@44"
+ "_AccessCheckByTypeResultListAndAuditAlarmA@64"
+ "_AccessCheckByTypeResultListAndAuditAlarmByHandleA@68"
+ "_AccessCheckByTypeResultListAndAuditAlarmByHandleW@68"
+ "_AccessCheckByTypeResultListAndAuditAlarmW@64"
+ "_ActivateActCtx@8"

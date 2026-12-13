@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.21)
+project(NESUPP16 LANGUAGES NONE)
+
+set(NESUPP16_REL_DIR "${CMAKE_CURRENT_BINARY_DIR}/RELEASE")
+file(MAKE_DIRECTORY "${NESUPP16_REL_DIR}")
+
+set(INITAPP_OBJ "${NESUPP16_REL_DIR}/InitApp.OBJ")
+
+add_custom_command(
+    OUTPUT "${INITAPP_OBJ}"
+    COMMAND "${UASM_COMPILER}" -c -nologo -nomlib
+            "-I${CMAKE_SOURCE_DIR}/Include"
+            "-I${CMAKE_CURRENT_SOURCE_DIR}"
+            -Fo "${INITAPP_OBJ}" "${CMAKE_CURRENT_SOURCE_DIR}/InitApp.asm"
+    WORKING_DIRECTORY "${NESUPP16_REL_DIR}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/InitApp.asm" "${CMAKE_CURRENT_LIST_FILE}"
+    COMMENT "Assembling NESUPP16: InitApp.OBJ"
+    VERBATIM
+)
+
+add_custom_target(NESUPP16 ALL DEPENDS "${INITAPP_OBJ}")
