@@ -53,6 +53,7 @@ _Static_assert(sizeof(HX_LARGE_INTEGER) == 8, "HX_LARGE_INTEGER must be 8 bytes"
 #define HX_STDCALL       __attribute__((stdcall))
 #define HX_CDECL         __attribute__((cdecl))
 #define HX_NO_SSE        __attribute__((target("no-sse")))
+#define HX_TARGET_SSE1   __attribute__((target("sse,no-sse2")))
 #define HX_USED          __attribute__((used))
 #define HX_SECTION(name) __attribute__((section(name)))
 

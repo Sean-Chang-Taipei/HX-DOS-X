@@ -3,9 +3,10 @@
 
 #include "types.h"
 
-/* DKRNL32 g_dwFlags timing bits (aligned with SrcEmu/DKRNL32/DKRNL32.INC). */
+/* DKRNL32 g_dwFlags timing & SIMD bits (aligned with SrcEmu/DKRNL32/DKRNL32.INC). */
 #define HX_DKF_USERTC  0x0010u
 #define HX_DKF_NORDTSC 0x0100u
+#define HX_DKF_NOSSE   0x0200u
 
 /* Exported Win32 performance counter APIs implemented in C (hx_rdtsc.c). */
 HX_BOOL HX_STDCALL QueryPerformanceCounter(HX_LARGE_INTEGER *lpPerformanceCount);

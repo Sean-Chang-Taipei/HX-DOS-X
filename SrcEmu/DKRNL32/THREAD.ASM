@@ -1501,7 +1501,26 @@ endif
 
 if ?FLOATSAVE
 	mov edx, [edi].THREAD.pContext
+if ?FXSR
+	.if (g_bFXSRPresent)
+		push edi
+		lea edi, [esi + 26Fh]
+		and edi, not 0Fh
+		push edi
+		mov ecx, 512 / 4
+		xor eax, eax
+		rep stosd
+		pop eax
+		mov word ptr [eax+0], 037Fh	;FCW: all masked, 64-bit, round-nearest
+		mov dword ptr [eax+24], 1F80h	;MXCSR: all SIMD exceptions masked
+		mov [edx].CONTEXT.ContextFlags, CONTEXT_FLOATING_POINT
+		pop edi
+	.else
+		fnsave [edx].CONTEXT.FloatSave
+	.endif
+else
 	fnsave [edx].CONTEXT.FloatSave
+endif
 endif
 	mov [edx].CONTEXT.SegGs,gs
 	mov [edx].CONTEXT.SegFs,ebx

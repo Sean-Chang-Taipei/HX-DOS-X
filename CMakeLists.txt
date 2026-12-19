@@ -8,6 +8,8 @@ project(HX_DOS_Project LANGUAGES ASM_MASM C)
 # ============================================================
 option(HX_ENABLE_HDPMI_SSE "Enable CR4.OSFXSR+OSXMMEXCPT in HDPMI for Pentium III SSE1 support" ON)
 option(HX_ENABLE_RDTSC "Use C RDTSC high-precision timing engine in DKRNL32 (Milestone 1)" ON)
+option(HX_ENABLE_FXSR "Enable 16-byte aligned FXSAVE/FXRSTOR thread context switching in DKRNL32" ON)
+option(HX_ENABLE_SSE_MEMOPS "Use C Katmai SSE1 RtlMoveMemory/RtlFillMemory/RtlZeroMemory in DKRNL32" ON)
 
 # ============================================================
 # 1. Toolchain detection and configuration
@@ -72,6 +74,8 @@ message(STATUS "HX-DOS-X - Pentium III (Katmai) Hybrid Build")
 message(STATUS "  Target C ISA:       ${_hx_cpu_flags_str}")
 message(STATUS "  HDPMI SSE1 Enable:  ${HX_ENABLE_HDPMI_SSE}")
 message(STATUS "  RDTSC Timing (M1):  ${HX_ENABLE_RDTSC}")
+message(STATUS "  FXSR Context (M1.5): ${HX_ENABLE_FXSR}")
+message(STATUS "  SSE1 Memops (M1.5): ${HX_ENABLE_SSE_MEMOPS}")
 message(STATUS "==============================================")
 
 # ============================================================

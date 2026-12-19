@@ -50,6 +50,11 @@ Key architectural invariants:
 - Implement `QueryPerformanceCounter` & `QueryPerformanceFrequency` in C with automatic legacy PIT fallback (`DKF_NORDTSC` or non-RDTSC CPUs).
 - Hook `g_dwGetTimerValuems` (when `DKF_USERTC` is clear) to accelerate `GetTickCount`, `GetTickCount64`, and `WINMM.DLL`'s `timeGetTime` using `hx_rdtsc_get_timer_ms` (`HX_NO_SSE`).
 
+### Milestone 1.5 — `DKRNL32` `FXSAVE`/`FXRSTOR` Context & Katmai SSE1 Memory Ops *(Complete)*
+- Preserve full x87 + MMX + XMM0–XMM7 + MXCSR across preemptive thread switches using a 16-byte-aligned 512-byte FXSAVE area inside each thread's existing 4KB TIB page (`THREAD`/`CONTEXT` ABI untouched; toggleable via `-DHX_ENABLE_FXSR=ON/OFF` and runtime `DKF_NOSSE` = `512`).
+- Replace `SrcEmu/DKRNL32/FillMem.ASM` with [`SrcEmu/DKRNL32/hx_memops.c`](../SrcEmu/DKRNL32/hx_memops.c) (toggleable via `-DHX_ENABLE_SSE_MEMOPS=ON/OFF`), providing one-time runtime-dispatched tiered `RtlMoveMemory` / `RtlFillMemory` / `RtlZeroMemory`: `rep movsd`/`rep stosd` (<64B), cache-friendly `movups`/`movaps` (64B–16KB), and non-temporal `prefetchnta` + `movntps` + `sfence` (>=16KB).
+- Hot SSE1 functions are annotated with `HX_TARGET_SSE1` so the codebase remains merge-friendly with `HX-DOS-CMake` whether built with PIII-dedicated flags or a generic `-march=i486` baseline.
+
 ### Milestone 2 — Gravis Ultrasound MAX Native `DSOUND.DLL` Backend *(Planned)*
 - Introduce C hardware-accelerated mixer / GF1 DRAM upload and DMA/IRQ playback backend in `SrcEmu/DSOUND/` targeting Gravis Ultrasound MAX (keeping `WINMM`/`SB16` fallback).
 - Use SSE1 vectorized PCM mixing/resampling where safe and non-IRQ.

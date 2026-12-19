@@ -64,8 +64,23 @@ _SaveContext proc public hThread:dword, CC:CONTEXT_CTRL
 if ?FLOATREGS        
 	cmp g_bFPUPresent,0
 	jz @F
+if ?FXSR
+	cmp g_bFXSRPresent,0
+	jz no_fxsr_save
+	mov ecx, hThread
+	mov ecx, [ecx].THREAD.hStack
+	add ecx, 26Fh
+	and cl, 0F0h			;16-byte aligned 512-byte FXSAVE buffer in TIB page (0x260..0x46F)
+	.686
+	.xmm
+	fxsave [ecx]
+	.386
+	jmp fpu_saved
+no_fxsr_save:
+endif
 	fnsave [edi].FloatSave
 ;	  fninit
+fpu_saved:
 	or byte ptr [edi].ContextFlags, 8	;=CONTEXT_FLOATING_POINT
 @@:
 endif
@@ -96,8 +111,21 @@ ifdef _DEBUG
 @@:
 endif
 if ?FLOATREGS
-	test [edi].ContextFlags, CONTEXT_FLOATING_POINT
+	test byte ptr [edi].ContextFlags, 8	;=CONTEXT_FLOATING_POINT
 	jz @F
+if ?FXSR
+	cmp g_bFXSRPresent,0
+	jz no_fxsr_load
+	mov ecx, [eax].THREAD.hStack
+	add ecx, 26Fh
+	and cl, 0F0h
+	.686
+	.xmm
+	fxrstor [ecx]
+	.386
+	jmp @F
+no_fxsr_load:
+endif
 	frstor [edi].FloatSave
 @@:
 endif

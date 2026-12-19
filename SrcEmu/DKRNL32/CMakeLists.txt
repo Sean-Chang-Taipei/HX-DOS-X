@@ -74,11 +74,19 @@ set(DKRNL32_SOURCES
 if(HX_ENABLE_RDTSC)
     list(REMOVE_ITEM DKRNL32_SOURCES QPerfCnt.ASM)
 endif()
+if(HX_ENABLE_SSE_MEMOPS)
+    list(REMOVE_ITEM DKRNL32_SOURCES FillMem.ASM)
+endif()
 
 # =====================================================================
 # 2. 配置標準組譯參數（剛性繼承外層配置，確保 -nomlib 全域防禦）
 # =====================================================================
 set(DKRNL32_AOPTS "${DKRNL32_GLOBAL_AOPTS}")
+if(HX_ENABLE_FXSR)
+    list(APPEND DKRNL32_AOPTS "-D?FXSR=1")
+else()
+    list(APPEND DKRNL32_AOPTS "-D?FXSR=0")
+endif()
 
 set(EXPOSURE_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/exposure_snapshots")
 file(MAKE_DIRECTORY "${EXPOSURE_OBJ_DIR}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}")
@@ -97,7 +105,7 @@ foreach(asm_file ${DKRNL32_SOURCES})
         OUTPUT "${obj_snapshot}"
         COMMAND "${UASM_COMPILER}" ${DKRNL32_AOPTS} -Fo "${obj_snapshot}" "${CMAKE_CURRENT_SOURCE_DIR}/${asm_file}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${asm_file}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${asm_file}" "${CMAKE_CURRENT_SOURCE_DIR}/DKRNL32.INC"
         COMMENT "Assembling: ${asm_file} -> ${file_base}.OBJ"
         VERBATIM
     )
@@ -117,8 +125,15 @@ add_custom_command(
     VERBATIM
 )
 
-# HX-DOS-X Milestone 1: C-based calibrated RDTSC timing engine (replaces QPerfCnt.ASM)
+# HX-DOS-X Milestone 1 / 1.5: C-based modules (RDTSC timing & Katmai SSE1 memops)
+set(DKRNL32_C_SOURCES "")
 if(HX_ENABLE_RDTSC)
+    list(APPEND DKRNL32_C_SOURCES hx_rdtsc.c)
+endif()
+if(HX_ENABLE_SSE_MEMOPS)
+    list(APPEND DKRNL32_C_SOURCES hx_memops.c)
+endif()
+if(DKRNL32_C_SOURCES)
     set(DKRNL32_C_OBJS "")
     hx_add_c_objects(
         OUT_OBJS DKRNL32_C_OBJS
@@ -126,7 +141,8 @@ if(HX_ENABLE_RDTSC)
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/types.h"
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/x86_io.h"
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/timing.h"
-        SOURCES hx_rdtsc.c
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/memops.h"
+        SOURCES ${DKRNL32_C_SOURCES}
     )
     list(APPEND DKRNL32_OBJ_LIST ${DKRNL32_C_OBJS})
 endif()

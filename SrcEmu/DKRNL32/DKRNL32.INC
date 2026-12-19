@@ -24,6 +24,9 @@ endif
 
 ?COMMSUPP		equ 0	;std=0, 1=support low-level COMM API
 ?PROCFEAT		equ 1	;std=1, 1=support IsProcessorFeaturePresent
+ifndef ?FXSR
+?FXSR			equ 1	;HX-DOS-X: 1=use FXSAVE/FXRSTOR for thread switch when FXSR+SSE present
+endif
 
 ;--- offset in THREAD_INFORMATION_BLOCK
 ;--- to store last error
@@ -535,6 +538,9 @@ externdef g_flatsel:DWORD
 endif
 externdef g_indosaddr:DWORD		;is a linear address!
 externdef g_dwFlags:DWORD		;global DKRNL32 flags (environment var)
+if ?FXSR
+externdef g_bFXSRPresent:BYTE	;HX-DOS-X: 1 if FXSR+SSE supported and enabled
+endif
 externdef g_bIsActive:BYTE		;is this kernel instance active?
 externdef g_bIntFl:BYTE			;global internal DKRNL32 flags
 externdef g_bHost:BYTE			;DPMI host
@@ -575,6 +581,8 @@ DKF_FULLSTACK	equ 4	;full stack for threads
 ;DKF_DISABLEKBD  equ 8	;1=disable kbd before reading port 60h
 DKF_USERTC      equ 16	;1=always use RTC to get GetTickCount value
 DKF_NOEXCHOOK	equ 32	;dont hook any exceptions (for debuggers)
+DKF_NORDTSC		equ 256	;HX-DOS-X: disable RDTSC timing engine
+DKF_NOSSE		equ 512	;HX-DOS-X: disable FXSR/SSE1 acceleration
 
 ;--- g_bIntFl values
 

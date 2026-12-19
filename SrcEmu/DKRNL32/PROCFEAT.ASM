@@ -88,6 +88,7 @@ if ?PROCFEAT
 CPUID_RDTSC_SUPP	equ 0000010h
 CPUID_CX8_SUPP		equ 0000100h
 CPUID_MMX_SUPP		equ 0800000h
+CPUID_FXSR_SUPP		equ 1000000h
 CPUID_SSE_SUPP		equ 2000000h
 
 	option dotname
@@ -99,6 +100,10 @@ CPUID_SSE_SUPP		equ 2000000h
 	.data
 
 g_flags	dd 0
+if ?FXSR
+public g_bFXSRPresent
+g_bFXSRPresent db 0
+endif
 g_cpu	db 0
 g_step	db 0
 
@@ -136,6 +141,16 @@ checkcpuid endp
 Install proc
 ;	@noints
 	invoke checkcpuid
+if ?FXSR
+	test dword ptr [g_dwFlags], DKF_NOSSE
+	jnz @F
+	mov eax, [g_flags]
+	and eax, CPUID_FXSR_SUPP or CPUID_SSE_SUPP
+	cmp eax, CPUID_FXSR_SUPP or CPUID_SSE_SUPP
+	jnz @F
+	mov [g_bFXSRPresent], 1
+@@:
+endif
 ;	@restoreints
 	ret
 	align 4
