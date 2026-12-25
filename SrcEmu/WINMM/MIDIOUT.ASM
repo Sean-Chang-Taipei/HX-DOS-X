@@ -440,11 +440,12 @@ endif
 			.if (eax)
 				.if (uDeviceId != 1)
 					invoke SndGetCaps
-					.if (edx)
-						invoke SndGetMidiPort
-						.if (eax != -1)
-							jmp error
-						.endif
+					.if (!edx)
+						jmp error
+					.endif
+					invoke SndGetMidiPort
+					.if (eax == -1)
+						jmp error
 					.endif
 				.endif
 				mov edx, lpMidiOutCaps

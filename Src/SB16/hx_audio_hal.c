@@ -1,4 +1,5 @@
 #include "audio_hal.h"
+#include "gus_midi.h"
 
 hx_audio_state_t g_hx_audio;
 
@@ -139,8 +140,10 @@ HX_NO_SSE uint32_t HX_STDCALL SndInit(void) {
 HX_NO_SSE void HX_STDCALL SndDeinit(void) {
     hx_audio_state_t *st = &g_hx_audio;
     if (st->backend == HX_AUDIO_GUS_MAX) {
+        hx_gus_midi_all_off(st);
         hx_cs4231_deinit(st);
     } else if (st->backend == HX_AUDIO_GUS_GF1) {
+        hx_gus_midi_all_off(st);
         hx_gf1_pcm_stop(st);
     } else if (st->backend == HX_AUDIO_SB16) {
         (void)hx_sb16_reset_dsp(st, st->sb_base);
@@ -386,11 +389,10 @@ HX_NO_SSE void HX_STDCALL SndSetMidiDevice(uint32_t uDevice, HX_MIDIPROCS *pProc
         pProcs->pWriteCmd      = (void *)&hx_sb_mpu_write_cmd_stub;
         pProcs->pWriteShortMsg = (void *)&hx_sb_mpu_write_short_stub;
     } else {
-        /* Phase 2A placeholder stubs (Phase 2B wires full GF1 Wavetable MIDI synth) */
-        pProcs->pReset         = (void *)&hx_midi_stub_reset;
-        pProcs->pReadData      = (void *)&hx_midi_stub_read;
-        pProcs->pWriteData     = (void *)&hx_midi_stub_write;
-        pProcs->pWriteCmd      = (void *)&hx_midi_stub_write;
-        pProcs->pWriteShortMsg = (void *)&hx_midi_stub_short;
+        pProcs->pReset         = (void *)&hx_gus_midi_reset_stub;
+        pProcs->pReadData      = (void *)&hx_gus_midi_read_stub;
+        pProcs->pWriteData     = (void *)&hx_gus_midi_write_data_stub;
+        pProcs->pWriteCmd      = (void *)&hx_gus_midi_write_cmd_stub;
+        pProcs->pWriteShortMsg = (void *)&hx_gus_midi_write_short_stub;
     }
 }

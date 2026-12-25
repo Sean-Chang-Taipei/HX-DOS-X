@@ -12,6 +12,11 @@
 		include sb16int.inc
 
 externdef c hx_audio_isr_dispatch:PROTO C
+externdef c hx_gus_midi_reset_c:PROTO C
+externdef c hx_gus_midi_read_data_c:PROTO C
+externdef c hx_gus_midi_write_data_c:PROTO C :DWORD
+externdef c hx_gus_midi_write_cmd_c:PROTO C :DWORD
+externdef c hx_gus_midi_write_short_c:PROTO C :DWORD
 externdef c hx_sb_mpu_reset_c:PROTO C
 externdef c hx_sb_mpu_read_data_c:PROTO C
 externdef c hx_sb_mpu_write_data_c:PROTO C :DWORD
@@ -37,29 +42,45 @@ hx_irq_trampoline proc c public
 		align 4
 hx_irq_trampoline endp
 
-; --- Phase 2A placeholder MIDIPROCS for GUS (replaced by GF1 synth in Phase 2B) ---
+; --- Register-ABI GF1 Wavetable MIDI wrappers for GUS / GUS MAX ---
 
-hx_midi_stub_reset proc c public
-		mov eax, 1
+hx_gus_midi_reset_stub proc c public
+		call hx_gus_midi_reset_c
 		ret
 		align 4
-hx_midi_stub_reset endp
+hx_gus_midi_reset_stub endp
 
-hx_midi_stub_read proc c public
-		mov eax, 0FEh
+hx_gus_midi_read_stub proc c public
+		call hx_gus_midi_read_data_c
 		ret
 		align 4
-hx_midi_stub_read endp
+hx_gus_midi_read_stub endp
 
-hx_midi_stub_write proc c public
+hx_gus_midi_write_data_stub proc c public
+		movzx eax, al
+		push eax
+		call hx_gus_midi_write_data_c
+		add esp, 4
 		ret
 		align 4
-hx_midi_stub_write endp
+hx_gus_midi_write_data_stub endp
 
-hx_midi_stub_short proc c public
+hx_gus_midi_write_cmd_stub proc c public
+		movzx eax, al
+		push eax
+		call hx_gus_midi_write_cmd_c
+		add esp, 4
 		ret
 		align 4
-hx_midi_stub_short endp
+hx_gus_midi_write_cmd_stub endp
+
+hx_gus_midi_write_short_stub proc c public
+		push eax
+		call hx_gus_midi_write_short_c
+		add esp, 4
+		ret
+		align 4
+hx_gus_midi_write_short_stub endp
 
 ; --- Register-ABI MPU-401 wrappers for SB16 fallback (WINMM/MIDIOUT.ASM) ---
 

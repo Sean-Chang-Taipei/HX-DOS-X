@@ -14,6 +14,9 @@ if(HX_ENABLE_GUS_HAL)
     set(SB16_C_SOURCES
         hx_dma_dpmi.c
         hx_gus_gf1.c
+        hx_gus_pat.c
+        hx_gus_midi.c
+        hx_gus_mt32.c
         hx_cs4231.c
         hx_sb16_fallback.c
         hx_audio_hal.c
@@ -69,6 +72,7 @@ if(HX_ENABLE_GUS_HAL AND SB16_C_SOURCES)
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/types.h"
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/x86_io.h"
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/audio_hal.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/gus_midi.h"
         SOURCES ${SB16_C_SOURCES}
     )
     list(APPEND SB16_OBJ_LIST ${SB16_C_OBJ_LIST})

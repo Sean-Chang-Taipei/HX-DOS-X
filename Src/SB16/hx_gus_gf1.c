@@ -1,4 +1,5 @@
 #include "audio_hal.h"
+#include "gus_midi.h"
 
 /* GF1 port offsets relative to base (2X0) */
 #define GF1_MIX_CTRL     0x000u
@@ -641,6 +642,8 @@ HX_NO_SSE int32_t hx_gf1_pcm_isr_handle(hx_audio_state_t *st) {
             uint8_t v = (uint8_t)(vs & 0x1Fu);
             if (v == 0u && !(vs & 0x80u)) {
                 voice0_done = 1u;
+            } else if (v >= 2u) {
+                hx_gus_midi_voice_irq(st, v, (uint8_t)!(vs & 0x80u), (uint8_t)!(vs & 0x40u));
             } else {
                 hx_gf1_select_voice(base, v);
                 if (!(vs & 0x80u)) hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
@@ -668,7 +671,7 @@ HX_NO_SSE int32_t hx_gf1_pcm_isr_handle(hx_audio_state_t *st) {
     return 1;
 }
 
-/* Drain non-PCM GF1 IRQs in GUS MAX shared-IRQ mode (Phase 2A stub before Phase 2B MIDI) */
+/* Forward non-PCM GF1 IRQs in GUS MAX shared-IRQ mode to MIDI voice handler */
 HX_NO_SSE int32_t hx_gf1_isr_drain_non_pcm(hx_audio_state_t *st) {
     uint16_t base = st->gus_base;
     uint8_t status = hx_inb((uint16_t)(base + GF1_IRQ_STAT));
@@ -682,9 +685,7 @@ HX_NO_SSE int32_t hx_gf1_isr_drain_non_pcm(hx_audio_state_t *st) {
                 break;
             }
             uint8_t v = (uint8_t)(vs & 0x1Fu);
-            hx_gf1_select_voice(base, v);
-            if (!(vs & 0x80u)) hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
-            if (!(vs & 0x40u)) hx_gf1_ctrl_stop(base, GF1_VB_VOL_CTRL);
+            hx_gus_midi_voice_irq(st, v, (uint8_t)!(vs & 0x80u), (uint8_t)!(vs & 0x40u));
         }
     }
     if (status & 0x80u) {
