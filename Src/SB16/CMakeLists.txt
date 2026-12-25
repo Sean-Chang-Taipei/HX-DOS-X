@@ -2,12 +2,29 @@ cmake_minimum_required(VERSION 3.21)
 project(SB16 LANGUAGES NONE)
 
 # =====================================================================
-# 1. 原始碼檔案清單（對齊 MODULES.INC + 入口點 SB16.ASM，共 2 個 ASM）
+# 1. 原始碼檔案清單
+#    - HX_ENABLE_GUS_HAL=ON : SB16.ASM + hx_irq_stub.asm + C Unified HAL
+#    - HX_ENABLE_GUS_HAL=OFF: 原生 SNDBLAST.ASM + SB16.ASM
 # =====================================================================
-set(SB16_SOURCES
-    SNDBLAST.ASM
-    SB16.ASM
-)
+if(HX_ENABLE_GUS_HAL)
+    set(SB16_SOURCES
+        SB16.ASM
+        hx_irq_stub.asm
+    )
+    set(SB16_C_SOURCES
+        hx_dma_dpmi.c
+        hx_gus_gf1.c
+        hx_cs4231.c
+        hx_sb16_fallback.c
+        hx_audio_hal.c
+    )
+else()
+    set(SB16_SOURCES
+        SNDBLAST.ASM
+        SB16.ASM
+    )
+    set(SB16_C_SOURCES "")
+endif()
 
 # =====================================================================
 # 2. 組譯參數（繼承頂層注入變數，強制 -nomlib，嚴禁硬編碼路徑）
@@ -43,6 +60,20 @@ foreach(asm_file ${SB16_SOURCES})
 endforeach()
 
 add_custom_target(SB16_OBJS ALL DEPENDS ${SB16_OBJ_LIST})
+
+if(HX_ENABLE_GUS_HAL AND SB16_C_SOURCES)
+    set(SB16_C_OBJ_LIST "")
+    hx_add_c_objects(
+        OUT_OBJS SB16_C_OBJ_LIST
+        DEPENDS
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/types.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/x86_io.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/audio_hal.h"
+        SOURCES ${SB16_C_SOURCES}
+    )
+    list(APPEND SB16_OBJ_LIST ${SB16_C_OBJ_LIST})
+    add_custom_target(SB16_C_OBJS ALL DEPENDS ${SB16_C_OBJ_LIST})
+endif()
 
 # =====================================================================
 # 4. Clang (-nostdlib) 鏈結 sb16.dll 與 sb16.lib（依賴 dkrnl32.lib）

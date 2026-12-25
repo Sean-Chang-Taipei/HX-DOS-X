@@ -10,6 +10,7 @@ option(HX_ENABLE_HDPMI_SSE "Enable CR4.OSFXSR+OSXMMEXCPT in HDPMI for Pentium II
 option(HX_ENABLE_RDTSC "Use C RDTSC high-precision timing engine in DKRNL32 (Milestone 1)" ON)
 option(HX_ENABLE_FXSR "Enable 16-byte aligned FXSAVE/FXRSTOR thread context switching in DKRNL32" ON)
 option(HX_ENABLE_SSE_MEMOPS "Use C Katmai SSE1 RtlMoveMemory/RtlFillMemory/RtlZeroMemory in DKRNL32" ON)
+option(HX_ENABLE_GUS_HAL "Use C Unified GUS MAX / GF1 / SB16 Audio HAL in SB16.DLL (Milestone 2A)" ON)
 
 # ============================================================
 # 1. Toolchain detection and configuration
@@ -76,6 +77,7 @@ message(STATUS "  HDPMI SSE1 Enable:  ${HX_ENABLE_HDPMI_SSE}")
 message(STATUS "  RDTSC Timing (M1):  ${HX_ENABLE_RDTSC}")
 message(STATUS "  FXSR Context (M1.5): ${HX_ENABLE_FXSR}")
 message(STATUS "  SSE1 Memops (M1.5): ${HX_ENABLE_SSE_MEMOPS}")
+message(STATUS "  GUS Audio HAL (M2A): ${HX_ENABLE_GUS_HAL}")
 message(STATUS "==============================================")
 
 # ============================================================
