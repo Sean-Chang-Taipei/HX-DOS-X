@@ -2,16 +2,33 @@ cmake_minimum_required(VERSION 3.21)
 project(DSOUND LANGUAGES NONE)
 
 # =====================================================================
-# 1. 原始碼檔案清單（對齊 MODULES.INC + 入口點 DSOUND.ASM，共 6 個 ASM）
+# 1. 原始碼檔案清單
+#    - HX_ENABLE_DSOUND_MIXER=ON : 保留 DSCAP/DSENUM/FACTORY/DSOUND.ASM + C 混音器
+#    - HX_ENABLE_DSOUND_MIXER=OFF: 原生 6 個 ASM
 # =====================================================================
-set(DSOUND_SOURCES
-    DSCAP.ASM
-    DSENUM.ASM
-    DSOBJ.ASM
-    DSBUFFER.ASM
-    FACTORY.ASM
-    DSOUND.ASM
-)
+if(HX_ENABLE_DSOUND_MIXER)
+    set(DSOUND_SOURCES
+        DSCAP.ASM
+        DSENUM.ASM
+        FACTORY.ASM
+        DSOUND.ASM
+    )
+    set(DSOUND_C_SOURCES
+        hx_dsound.c
+        hx_dsound_buf.c
+        hx_dsound_mix.c
+    )
+else()
+    set(DSOUND_SOURCES
+        DSCAP.ASM
+        DSENUM.ASM
+        DSOBJ.ASM
+        DSBUFFER.ASM
+        FACTORY.ASM
+        DSOUND.ASM
+    )
+    set(DSOUND_C_SOURCES "")
+endif()
 
 # =====================================================================
 # 2. 組譯參數（繼承頂層注入變數，強制 -nomlib，嚴禁硬編碼路徑）
@@ -47,6 +64,21 @@ foreach(asm_file ${DSOUND_SOURCES})
 endforeach()
 
 add_custom_target(DSOUND_OBJS ALL DEPENDS ${DSOUND_OBJ_LIST})
+
+if(HX_ENABLE_DSOUND_MIXER AND DSOUND_C_SOURCES)
+    set(DSOUND_C_OBJ_LIST "")
+    hx_add_c_objects(
+        OUT_OBJS DSOUND_C_OBJ_LIST
+        DEPENDS
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/types.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/x86_io.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/audio_hal.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/dsound_mix.h"
+        SOURCES ${DSOUND_C_SOURCES}
+    )
+    list(APPEND DSOUND_OBJ_LIST ${DSOUND_C_OBJ_LIST})
+    add_custom_target(DSOUND_C_OBJS ALL DEPENDS ${DSOUND_C_OBJ_LIST})
+endif()
 
 # =====================================================================
 # 4. Clang (-nostdlib) 鏈結 dsound.dll 與 dsound.lib（依賴 dkrnl32 + winmm）
