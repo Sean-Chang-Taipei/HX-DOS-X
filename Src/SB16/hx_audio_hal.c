@@ -5,7 +5,30 @@ hx_audio_state_t g_hx_audio;
 
 /* Called by SB16.ASM on DLL_PROCESS_DETACH */
 HX_NO_SSE void HX_STDCALL DeinitIrq(void) {
-    hx_irq_uninstall(&g_hx_audio);
+    hx_audio_state_t *st = &g_hx_audio;
+    uint32_t eflags = hx_irq_save_cli();
+    if (st->backend == HX_AUDIO_GUS_GF1 || st->backend == HX_AUDIO_GUS_MAX) {
+        hx_gus_midi_all_off(st);
+        if (st->backend == HX_AUDIO_GUS_GF1) {
+            hx_gf1_pcm_stop(st);
+        } else {
+            hx_cs4231_deinit(st);
+        }
+        /* Keep reset released + DAC enabled, clear GF1_MASTER_IRQ (bit 2) */
+        hx_gf1_write8(st->gus_base, 0x4Cu, 0x03u);
+        for (int guard = 0; guard < 32; guard++) {
+            uint8_t vs = hx_gf1_read8(st->gus_base, 0x8Fu);
+            if ((vs & 0xC0u) == 0xC0u) {
+                break;
+            }
+        }
+        hx_gf1_write8(st->gus_base, 0x41u, 0x00u);
+        (void)hx_gf1_read8(st->gus_base, 0x41u);
+        (void)hx_gf1_read8(st->gus_base, 0x49u);
+        (void)hx_inb((uint16_t)(st->gus_base + 0x006u));
+    }
+    hx_irq_uninstall(st);
+    hx_irq_restore(eflags);
 }
 
 HX_NO_SSE void HX_STDCALL SndClearBuffer(HX_DMABUFFER *pBuffer, uint32_t dwSize) {
@@ -275,6 +298,14 @@ HX_NO_SSE void HX_STDCALL SndFillDMABuffer(void) {
         return;
     }
     if (st->dma_free != 0u && st->event_proc) {
+        if (st->backend == HX_AUDIO_GUS_GF1 && st->prepared) {
+            for (uint32_t spin = 0u; spin < 200000u; spin++) {
+                if (*(volatile uint8_t *)&st->gf1_dma_busy == 0u) {
+                    break;
+                }
+                hx_io_wait();
+            }
+        }
         uint32_t eflags = hx_irq_save_cli();
         uint32_t old_csr_off = st->dma_buf.pCsr - st->dma_buf.pStart;
         st->dma_buf.dwSize = st->dma_part;

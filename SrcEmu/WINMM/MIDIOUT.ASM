@@ -150,6 +150,13 @@ midiOutClose proc public uses ebx hmo:dword
 		mov ebx, hmo
 		.if (ebx && (ebx == g_hmo))
 			invoke midiOutReset, ebx
+if ?USEMMTIMER
+			xor ecx, ecx
+			xchg ecx, g_hMOTimer
+			.if (ecx)
+				invoke timeKillEvent, ecx
+			.endif
+endif
 			.if (g_bInit & FMO_THREAD)
 				and g_bInit, not FMO_THREAD
 				invoke StopMMThread
@@ -278,6 +285,21 @@ endif
 
 		@strace <"midicallbackA(", uID, ", ", dw1, ", ", dwUser, ")=", eax>
 		mov ebx, g_hmo
+		.if (!ebx)
+			xor ecx, ecx
+			xchg ecx, g_hMOTimer
+			.if (ecx)
+ife ?USEMMTIMER
+				push ecx
+				invoke CancelWaitableTimer, ecx
+				pop eax
+				invoke CloseHandle, eax
+else
+				invoke timeKillEvent, ecx
+endif
+			.endif
+			ret
+		.endif
 		mov esi, [ebx].MIDIOBJ.pMidiHdr
 		.if (esi)
 			mov eax, [esi].MIDIHDR.reserved

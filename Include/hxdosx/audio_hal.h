@@ -119,6 +119,14 @@ typedef struct hx_audio_state {
     uint32_t           gf1_part_chan_bytes;
     uint32_t           gf1_base_l;
     uint32_t           gf1_base_r;
+    uint32_t           gf1_stage_l;
+    uint32_t           gf1_stage_r;
+    uint32_t           gf1_dma_dst_r;
+    uint32_t           gf1_dma_len_r;
+    uint8_t            gf1_dma_busy;
+    uint8_t            gf1_dma_has_r;
+    uint8_t            gf1_dma_is16;
+    uint8_t            gf1_dma_pad;
 
     /* SB16 / SB Pro fallback configuration */
     uint16_t           sb_base;

@@ -10,7 +10,13 @@ HX_NO_SSE int32_t hx_dpmi_alloc_dma(hx_audio_state_t *st) {
         return 1;
     }
 
-    uint16_t paras = (uint16_t)((2u * HX_DMABUF_SIZE) >> 4);
+    /* Try 64KB DOS alloc to carve a 32KB block that never crosses a 64KB boundary:
+     *   [0x0000..0x4000) dma_buf (16KB ring buffer, ABI unchanged)
+     *   [0x4000..0x6000) gf1_stage_l (8KB async GF1 DRAM DMA staging, 32B aligned)
+     *   [0x6000..0x8000) gf1_stage_r (8KB async GF1 DRAM DMA staging, 32B aligned)
+     */
+    uint32_t req_size = 2u * HX_DMABUF_SIZE;
+    uint16_t paras = (uint16_t)((2u * req_size) >> 4);
     uint16_t seg = 0;
     uint16_t sel = 0;
     uint8_t  failed = 0;
@@ -25,18 +31,34 @@ HX_NO_SSE int32_t hx_dpmi_alloc_dma(hx_audio_state_t *st) {
     );
 
     if (failed || sel == 0u) {
-        return 0;
+        /* Fallback to 16KB-only DMA buffer (PIO fallback for GF1) */
+        req_size = HX_DMABUF_SIZE;
+        paras = (uint16_t)((2u * req_size) >> 4);
+        seg = 0;
+        sel = 0;
+        failed = 0;
+        __asm__ volatile(
+            "movw $0x0100, %%ax\n\t"
+            "int $0x31\n\t"
+            "setc %0\n\t"
+            : "=qm"(failed), "=a"(seg), "=d"(sel)
+            : "b"(paras)
+            : "cc", "memory"
+        );
+        if (failed || sel == 0u) {
+            return 0;
+        }
     }
 
     uint32_t raw_phys = ((uint32_t)seg) << 4;
     uint32_t start    = raw_phys;
 
     /* Align past a 64KB boundary so neither 8-bit (64KB) nor 16-bit (128KB) DMA wraps. */
-    if ((raw_phys >> 16) != ((raw_phys + HX_DMABUF_SIZE - 1u) >> 16)) {
+    if ((raw_phys >> 16) != ((raw_phys + req_size - 1u) >> 16)) {
         start = (raw_phys + 0xFFFFu) & ~0xFFFFu;
     }
 
-    uint32_t end = start + HX_DMABUF_SIZE;
+    uint32_t end = start + req_size;
     uint16_t new_paras = (uint16_t)((end - raw_phys) >> 4);
 
     __asm__ volatile(
@@ -50,10 +72,17 @@ HX_NO_SSE int32_t hx_dpmi_alloc_dma(hx_audio_state_t *st) {
     st->dma_phys         = start;
     st->dma_buf.pStart   = start;
     st->dma_buf.pCsr     = start;
-    st->dma_buf.pEnd     = end;
+    st->dma_buf.pEnd     = start + HX_DMABUF_SIZE;
     st->dma_buf.dwSize   = 0u;
     st->dma_size         = HX_DMABUF_SIZE;
     st->dma_free         = HX_DMABUF_SIZE;
+    if (req_size >= 2u * HX_DMABUF_SIZE) {
+        st->gf1_stage_l = start + HX_DMABUF_SIZE;
+        st->gf1_stage_r = start + HX_DMABUF_SIZE + 0x2000u;
+    } else {
+        st->gf1_stage_l = 0u;
+        st->gf1_stage_r = 0u;
+    }
     return 1;
 }
 
@@ -64,6 +93,8 @@ HX_NO_SSE void hx_dpmi_free_dma(hx_audio_state_t *st) {
         st->dma_buf.pCsr   = 0xF0000u;
         st->dma_buf.pEnd   = 0xF0000u;
         st->dos_sel        = 0u;
+        st->gf1_stage_l    = 0u;
+        st->gf1_stage_r    = 0u;
 
         __asm__ volatile(
             "movw $0x0101, %%ax\n\t"
@@ -163,6 +194,8 @@ HX_NO_SSE void hx_irq_uninstall(hx_audio_state_t *st) {
         return;
     }
 
+    uint32_t eflags = hx_irq_save_cli();
+
     uint8_t cur_mask = hx_inb(st->pic_port);
     hx_outb(st->pic_port, (uint8_t)((cur_mask & ~st->pic_mask) | st->old_pic_bit));
 
@@ -186,6 +219,8 @@ HX_NO_SSE void hx_irq_uninstall(hx_audio_state_t *st) {
     st->old_irq_sel   = 0u;
     st->old_irq_off   = 0u;
     st->irq_installed = 0u;
+
+    hx_irq_restore(eflags);
 }
 
 HX_NO_SSE void hx_pic_eoi(uint8_t irq) {

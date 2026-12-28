@@ -23,6 +23,17 @@ externdef c hx_sb_mpu_write_data_c:PROTO C :DWORD
 externdef c hx_sb_mpu_write_cmd_c:PROTO C :DWORD
 externdef c hx_sb_mpu_write_short_c:PROTO C :DWORD
 
+		.DATA
+
+		align 16
+g_isr_old_esp	dd 0
+g_isr_old_ss	dw 0
+g_isr_old_pad	dw 0
+
+		align 16
+g_isr_stack	db 4096 dup (0)
+g_isr_stack_top	label dword
+
 		.CODE
 
 hx_irq_trampoline proc c public
@@ -32,12 +43,24 @@ hx_irq_trampoline proc c public
 		mov ds, cs:[g_csalias]
 		mov eax, ds
 		mov es, eax
+		mov cx, ss
+		cmp cx, ax
+		je short already_flat
+		mov [g_isr_old_esp], esp
+		mov [g_isr_old_ss], cx
+		mov ss, ax
+		mov esp, offset g_isr_stack_top
 		cld
 		call hx_audio_isr_dispatch
+		lss esp, fword ptr [g_isr_old_esp]
+		jmp short isr_done
+already_flat:
+		cld
+		call hx_audio_isr_dispatch
+isr_done:
 		pop es
 		pop ds
 		popad
-		sti
 		iretd
 		align 4
 hx_irq_trampoline endp

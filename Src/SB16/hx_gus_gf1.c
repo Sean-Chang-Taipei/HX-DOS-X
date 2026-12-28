@@ -20,6 +20,7 @@
 
 /* GF1 global registers */
 #define GF1_GB_DMA_CTRL  0x41u
+#define GF1_GB_DMA_ADDR  0x42u
 #define GF1_GB_DRAM_LOW  0x43u
 #define GF1_GB_DRAM_HIGH 0x44u
 #define GF1_GB_TIM_CTRL  0x45u
@@ -465,7 +466,41 @@ HX_NO_SSE int32_t hx_gus_detect(hx_audio_state_t *st, uint8_t require_max) {
 
 #define GF1_PCM_VOLUME 0xFC00u
 
-HX_NO_SSE void hx_gf1_pcm_sync_slice(hx_audio_state_t *st, uint32_t start_off, uint32_t byte_len) {
+HX_NO_SSE static void hx_gf1_dma_abort(hx_audio_state_t *st) {
+    uint16_t base = st->gus_base;
+    hx_gf1_write8(base, GF1_GB_DMA_CTRL, 0x00u);
+    (void)hx_gf1_read8(base, GF1_GB_DMA_CTRL);
+    if (st->gus_dram_dma != 0u) {
+        hx_dma_mask_channel(st->gus_dram_dma);
+    }
+    st->gf1_dma_busy  = 0u;
+    st->gf1_dma_has_r = 0u;
+}
+
+HX_NO_SSE static void hx_gf1_dma_kick(hx_audio_state_t *st, uint32_t phys_src,
+                                      uint32_t dram_dst, uint32_t byte_len, uint8_t is_16) {
+    uint16_t base = st->gus_base;
+    hx_gf1_write8(base, GF1_GB_DMA_CTRL, 0x00u);
+    (void)hx_gf1_read8(base, GF1_GB_DMA_CTRL);
+
+    uint32_t dma_addr;
+    if (st->gus_dram_dma >= 4u) {
+        dma_addr = (dram_dst & 0x000C0000u) | ((dram_dst & 0x0003FFFFu) >> 1);
+    } else {
+        dma_addr = dram_dst;
+    }
+
+    hx_dma_program_8237(st->gus_dram_dma, phys_src, byte_len, 0u, 0u);
+    hx_gf1_write16(base, GF1_GB_DMA_ADDR, (uint16_t)(dma_addr >> 4));
+
+    /* DMA_ENABLE (0x01) | DMA_R0 (0x00) | DMA_IRQ_ENABLE (0x20); never set DMA_TWOS_COMP (0x80) */
+    uint8_t ctrl = 0x21u;
+    if (st->gus_dram_dma >= 4u) ctrl |= 0x04u; /* DMA_WIDTH_16 */
+    if (is_16)                  ctrl |= 0x40u; /* DMA_DATA_16 */
+    hx_gf1_write8(base, GF1_GB_DMA_CTRL, ctrl);
+}
+
+HX_NO_SSE static void hx_gf1_pcm_sync_slice_pio(hx_audio_state_t *st, uint32_t start_off, uint32_t byte_len) {
     if (byte_len == 0u || st->dma_size == 0u) {
         return;
     }
@@ -536,6 +571,102 @@ HX_NO_SSE void hx_gf1_pcm_sync_slice(hx_audio_state_t *st, uint32_t start_off, u
     }
 }
 
+HX_NO_SSE void hx_gf1_pcm_sync_slice(hx_audio_state_t *st, uint32_t start_off, uint32_t byte_len) {
+    if (byte_len == 0u || st->dma_size == 0u) {
+        return;
+    }
+
+    uint32_t dma_size = st->dma_size;
+    uint32_t is_16 = (st->bits_per_sample == 16u) ? 1u : 0u;
+    uint32_t is_st = (st->channels == 2u) ? 1u : 0u;
+    uint32_t sample_bytes = is_16 ? 2u : 1u;
+    uint32_t frame_bytes  = sample_bytes * (is_st ? 2u : 1u);
+
+    uint32_t off = start_off % dma_size;
+    off -= (off % frame_bytes);
+
+    if (st->prepared && st->gf1_stage_l != 0u && st->gus_dram_dma != 0u &&
+        (off + byte_len <= dma_size)) {
+        uint32_t frames     = byte_len / frame_bytes;
+        uint32_t chan_bytes = frames * sample_bytes;
+        uint32_t chan_off   = is_st ? (off >> 1) : off;
+
+        if (chan_bytes >= 32u && chan_bytes <= 8192u &&
+            (chan_bytes & 0x1Fu) == 0u &&
+            ((st->gf1_base_l + chan_off) & 0x1Fu) == 0u &&
+            (!is_st || (st->gf1_stage_r != 0u && ((st->gf1_base_r + chan_off) & 0x1Fu) == 0u))) {
+            const uint8_t *src = (const uint8_t *)(st->dma_buf.pStart + off);
+            uint8_t *dst_l = (uint8_t *)st->gf1_stage_l;
+            uint8_t *dst_r = (uint8_t *)st->gf1_stage_r;
+
+            if (is_16) {
+                const uint16_t *s16 = (const uint16_t *)src;
+                uint16_t *dl16 = (uint16_t *)dst_l;
+                if (is_st) {
+                    uint16_t *dr16 = (uint16_t *)dst_r;
+                    for (uint32_t i = 0u; i < frames; i++) {
+                        dl16[i] = s16[i * 2u];
+                        dr16[i] = s16[i * 2u + 1u];
+                    }
+                } else {
+                    for (uint32_t i = 0u; i < frames; i++) {
+                        dl16[i] = s16[i];
+                    }
+                }
+            } else {
+                if (is_st) {
+                    for (uint32_t i = 0u; i < frames; i++) {
+                        dst_l[i] = (uint8_t)(src[i * 2u] ^ 0x80u);
+                        dst_r[i] = (uint8_t)(src[i * 2u + 1u] ^ 0x80u);
+                    }
+                } else {
+                    for (uint32_t i = 0u; i < frames; i++) {
+                        dst_l[i] = (uint8_t)(src[i] ^ 0x80u);
+                    }
+                }
+            }
+
+            /* Keep 1-frame wrap interpolation guard equal to frame 0 */
+            if (off == 0u) {
+                uint16_t base = st->gus_base;
+                uint32_t g_l  = st->gf1_base_l + st->gf1_ring_chan_bytes;
+                uint32_t g_r  = st->gf1_base_r + st->gf1_ring_chan_bytes;
+                if (is_16) {
+                    hx_gf1_poke(base, g_l, dst_l[0]);
+                    hx_gf1_poke(base, g_l + 1u, dst_l[1]);
+                    if (is_st) {
+                        hx_gf1_poke(base, g_r, dst_r[0]);
+                        hx_gf1_poke(base, g_r + 1u, dst_r[1]);
+                    }
+                } else {
+                    hx_gf1_poke(base, g_l, dst_l[0]);
+                    if (is_st) {
+                        hx_gf1_poke(base, g_r, dst_r[0]);
+                    }
+                }
+            }
+
+            if (st->gf1_dma_busy) {
+                hx_gf1_dma_abort(st);
+            }
+
+            st->gf1_dma_busy = 1u;
+            st->gf1_dma_is16 = (uint8_t)is_16;
+            if (is_st) {
+                st->gf1_dma_has_r = 1u;
+                st->gf1_dma_dst_r = st->gf1_base_r + chan_off;
+                st->gf1_dma_len_r = chan_bytes;
+            } else {
+                st->gf1_dma_has_r = 0u;
+            }
+            hx_gf1_dma_kick(st, st->gf1_stage_l, st->gf1_base_l + chan_off, chan_bytes, (uint8_t)is_16);
+            return;
+        }
+    }
+
+    hx_gf1_pcm_sync_slice_pio(st, start_off, byte_len);
+}
+
 HX_NO_SSE static void hx_gf1_program_part_end(hx_audio_state_t *st, uint8_t part_idx) {
     uint16_t base  = st->gus_base;
     uint8_t  is_16 = (st->bits_per_sample == 16u) ? 1u : 0u;
@@ -574,11 +705,12 @@ HX_NO_SSE void hx_gf1_pcm_prepare_and_start(hx_audio_state_t *st) {
     st->gf1_base_l          = 0x00000u;
     st->gf1_base_r          = 0x04000u;
 
-    /* Ensure GF1 master DAC + IRQ enabled */
+    /* Ensure GF1 master DAC + IRQ enabled and abort any prior DMA */
+    hx_gf1_dma_abort(st);
     hx_gf1_write8(base, GF1_GB_RESET, 0x07u);
 
-    /* Upload entire ring (filled Part 0 + silent/pre-filled remaining parts) */
-    hx_gf1_pcm_sync_slice(st, 0u, st->dma_size);
+    /* One-time pre-start upload of entire ring (filled Part 0 + silent/pre-filled remaining parts) */
+    hx_gf1_pcm_sync_slice_pio(st, 0u, st->dma_size);
 
     /* 14 active voices => GF1 output rate = 44100 Hz (vocfreq.c) */
     uint32_t fc32 = (((st->sample_rate << 9) + 22050u) / 44100u) << 1;
@@ -627,48 +759,69 @@ HX_NO_SSE void hx_gf1_pcm_prepare_and_start(hx_audio_state_t *st) {
 
 HX_NO_SSE int32_t hx_gf1_pcm_isr_handle(hx_audio_state_t *st) {
     uint16_t base = st->gus_base;
-    uint8_t status = hx_inb((uint16_t)(base + GF1_IRQ_STAT));
-    if (status == 0u) {
-        return 0;
-    }
+    int32_t handled = 0;
 
-    if (status & (0x20u | 0x40u)) {
-        uint8_t voice0_done = 0u;
-        for (int guard = 0; guard < 32; guard++) {
-            uint8_t vs = hx_gf1_read8(base, GF1_GB_IRQV);
-            if ((vs & 0xC0u) == 0xC0u) {
-                break;
+    /* Drain all pending GF1 IRQ sources so edge-triggered ISA PIC line drops low before EOI */
+    for (int pass = 0; pass < 8; pass++) {
+        uint8_t status = hx_inb((uint16_t)(base + GF1_IRQ_STAT));
+        if (status == 0u) {
+            break;
+        }
+        handled = 1;
+
+        if (status & 0x80u) {
+            hx_gf1_write8(base, GF1_GB_DMA_CTRL, 0x00u);
+            (void)hx_gf1_read8(base, GF1_GB_DMA_CTRL);
+            (void)hx_gf1_read8(base, GF1_GB_REC_CTRL);
+            if (st->gus_dram_dma != 0u) {
+                hx_dma_mask_channel(st->gus_dram_dma);
             }
-            uint8_t v = (uint8_t)(vs & 0x1Fu);
-            if (v == 0u && !(vs & 0x80u)) {
-                voice0_done = 1u;
-            } else if (v >= 2u) {
-                hx_gus_midi_voice_irq(st, v, (uint8_t)!(vs & 0x80u), (uint8_t)!(vs & 0x40u));
+            if (st->gf1_dma_busy && st->gf1_dma_has_r) {
+                st->gf1_dma_has_r = 0u;
+                hx_gf1_dma_kick(st, st->gf1_stage_r, st->gf1_dma_dst_r,
+                                st->gf1_dma_len_r, st->gf1_dma_is16);
             } else {
-                hx_gf1_select_voice(base, v);
-                if (!(vs & 0x80u)) hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
-                if (!(vs & 0x40u)) hx_gf1_ctrl_stop(base, GF1_VB_VOL_CTRL);
+                st->gf1_dma_busy = 0u;
             }
         }
 
-        if (voice0_done && !st->paused) {
-            /* Advance part end boundary immediately — Voice 0 never stops! */
-            uint8_t next_part = (uint8_t)((st->gf1_cur_part + 1u) % st->gf1_num_parts);
-            st->gf1_cur_part = next_part;
-            hx_gf1_program_part_end(st, next_part);
+        if (status & (0x20u | 0x40u)) {
+            uint8_t voice0_done = 0u;
+            for (int guard = 0; guard < 32; guard++) {
+                uint8_t vs = hx_gf1_read8(base, GF1_GB_IRQV);
+                if ((vs & 0xC0u) == 0xC0u) {
+                    break;
+                }
+                uint8_t v = (uint8_t)(vs & 0x1Fu);
+                if (v == 0u && !(vs & 0x80u)) {
+                    voice0_done = 1u;
+                } else if (v >= 2u) {
+                    hx_gus_midi_voice_irq(st, v, (uint8_t)!(vs & 0x80u), (uint8_t)!(vs & 0x40u));
+                } else {
+                    hx_gf1_select_voice(base, v);
+                    if (!(vs & 0x80u)) hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
+                    if (!(vs & 0x40u)) hx_gf1_ctrl_stop(base, GF1_VB_VOL_CTRL);
+                }
+            }
 
-            uint32_t old_csr_off = st->dma_buf.pCsr - st->dma_buf.pStart;
-            hx_audio_advance_and_refill(st);
-            hx_gf1_pcm_sync_slice(st, old_csr_off, st->dma_part);
+            if (voice0_done && !st->paused) {
+                /* Advance part end boundary immediately — Voice 0 never stops! */
+                uint8_t next_part = (uint8_t)((st->gf1_cur_part + 1u) % st->gf1_num_parts);
+                st->gf1_cur_part = next_part;
+                hx_gf1_program_part_end(st, next_part);
+
+                uint32_t old_csr_off = st->dma_buf.pCsr - st->dma_buf.pStart;
+                hx_audio_advance_and_refill(st);
+                hx_gf1_pcm_sync_slice(st, old_csr_off, st->dma_part);
+            }
+        }
+
+        if (status & (0x04u | 0x08u)) {
+            hx_gf1_write8(base, GF1_GB_TIM_CTRL, 0x00u);
         }
     }
 
-    if (status & 0x80u) {
-        (void)hx_gf1_read8(base, GF1_GB_DMA_CTRL);
-        (void)hx_gf1_read8(base, GF1_GB_REC_CTRL);
-    }
-
-    return 1;
+    return handled;
 }
 
 /* Forward non-PCM GF1 IRQs in GUS MAX shared-IRQ mode to MIDI voice handler */
@@ -723,8 +876,25 @@ HX_NO_SSE void hx_gf1_pcm_continue(hx_audio_state_t *st) {
 }
 
 HX_NO_SSE void hx_gf1_pcm_stop(hx_audio_state_t *st) {
-    hx_gf1_pcm_pause(st);
+    uint16_t base = st->gus_base;
+    uint32_t eflags = hx_irq_save_cli();
+    hx_gf1_select_voice(base, 0u);
+    hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
+    if (st->channels == 2u) {
+        hx_gf1_select_voice(base, 1u);
+        hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
+    }
+    hx_gf1_dma_abort(st);
+    for (int guard = 0; guard < 32; guard++) {
+        uint8_t vs = hx_gf1_read8(base, GF1_GB_IRQV);
+        if ((vs & 0xC0u) == 0xC0u) {
+            break;
+        }
+    }
+    hx_gf1_write8(base, GF1_GB_TIM_CTRL, 0x00u);
+    (void)hx_inb((uint16_t)(base + GF1_IRQ_STAT));
     st->prepared = 0u;
+    hx_irq_restore(eflags);
 }
 
 HX_NO_SSE uint32_t hx_gf1_pcm_play_delta(hx_audio_state_t *st) {

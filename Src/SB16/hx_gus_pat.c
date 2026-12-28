@@ -129,9 +129,47 @@ HX_NO_SSE static int32_t pat_parse_int(const char **pp, int32_t *out_val) {
 }
 
 /*
- * Parse Gravis DEFAULT.CFG / ULTRAMID.INI / Timidity-style patch config:
- *   <prog_0_127> <filename_without_or_with_pat>
- *   drumset 0  /  bank 0  (switches melodic vs drum target)
+ * Case-insensitive substring helper (freestanding, no CRT)
+ */
+HX_NO_SSE static int32_t pat_contains_ci(const char *hay, const char *needle) {
+    for (uint32_t i = 0u; hay[i] != '\0'; i++) {
+        uint32_t j = 0u;
+        while (needle[j] != '\0' && hay[i + j] != '\0' &&
+               hx_tolower_ascii((uint8_t)hay[i + j]) == hx_tolower_ascii((uint8_t)needle[j])) {
+            j++;
+        }
+        if (needle[j] == '\0') return 1;
+    }
+    return 0;
+}
+
+HX_NO_SSE static int32_t pat_starts_ci(const char *s, const char *prefix) {
+    uint32_t i = 0u;
+    while (prefix[i] != '\0') {
+        if (hx_tolower_ascii((uint8_t)s[i]) != hx_tolower_ascii((uint8_t)prefix[i])) {
+            return 0;
+        }
+        i++;
+    }
+    return 1;
+}
+
+HX_NO_SSE static void pat_strip_trailing_sep(char *dir) {
+    uint32_t n = 0u;
+    while (dir[n] != '\0') n++;
+    while (n > 0u && (dir[n - 1u] == ' ' || dir[n - 1u] == '\t')) {
+        dir[--n] = '\0';
+    }
+    while (n > 3u && (dir[n - 1u] == '\\' || dir[n - 1u] == '/')) {
+        dir[--n] = '\0';
+    }
+}
+
+/*
+ * Parse Gravis 4.11 ULTRASND.INI, MIDI\DEFAULT.CFG, or Timidity-style MT32.CFG:
+ *   - INI sections: [Melodic Bank 0] / [Drum Bank 0] / PatchDir=<dir> / <idx>=<pat>
+ *   - Gravis DEFAULT.CFG: 1..128 melodic + begin_multipatch/end_multipatch drums
+ *   - Timidity/MT32.CFG: bank 0 / drumset 0 / dir <dir> / <idx> <pat>
  */
 HX_NO_SSE static int32_t pat_load_cfg_file(const char *cfg_path,
                                            char mel_tbl[128][HX_PAT_NAME_LEN],
@@ -145,9 +183,13 @@ HX_NO_SSE static int32_t pat_load_cfg_file(const char *cfg_path,
     }
 
     char line[160];
+    char mel_128[HX_PAT_NAME_LEN];
+    mel_128[0] = '\0';
     uint32_t line_len = 0u;
     uint8_t  in_drum = 0u;
     uint8_t  active_bank = 1u;
+    uint8_t  is_ini = 0u;
+    uint8_t  saw_128 = 0u;
     uint32_t entries = 0u;
 
     for (;;) {
@@ -168,10 +210,6 @@ HX_NO_SSE static int32_t pat_load_cfg_file(const char *cfg_path,
             line[line_len] = '\0';
             line_len = 0u;
 
-            const char *p = line;
-            while (*p == ' ' || *p == '\t') p++;
-            if (*p == '\0' || *p == '#' || *p == ';') continue;
-
             /* Strip trailing comment */
             char *cmt = line;
             while (*cmt != '\0') {
@@ -179,9 +217,52 @@ HX_NO_SSE static int32_t pat_load_cfg_file(const char *cfg_path,
                 cmt++;
             }
 
-            if ((p[0] == 'b' || p[0] == 'B') && (p[1] == 'a' || p[1] == 'A') &&
-                (p[2] == 'n' || p[2] == 'N') && (p[3] == 'k' || p[3] == 'K') &&
-                (p[4] == ' ' || p[4] == '\t')) {
+            const char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '\0') continue;
+
+            /* INI section headers: [Melodic Bank 0], [Drum Bank 0], etc. */
+            if (*p == '[') {
+                is_ini = 1u;
+                if (pat_contains_ci(p, "melodic bank 0") || pat_contains_ci(p, "melodic patches")) {
+                    in_drum = 0u;
+                    active_bank = 1u;
+                } else if (pat_contains_ci(p, "drum bank 0") || pat_contains_ci(p, "drum patches")) {
+                    in_drum = 1u;
+                    active_bank = 1u;
+                } else {
+                    active_bank = 0u;
+                }
+                continue;
+            }
+
+            /* INI PatchDir=... */
+            if (pat_starts_ci(p, "patchdir=")) {
+                is_ini = 1u;
+                if (active_bank || out_dir[0] == '\0') {
+                    pat_strcpy_n(out_dir, p + 9, out_dir_sz);
+                    pat_strip_trailing_sep(out_dir);
+                }
+                continue;
+            }
+
+            /* Gravis DEFAULT.CFG multipatch / override blocks */
+            if (pat_contains_ci(p, "begin_multipatch")) {
+                in_drum = 1u;
+                active_bank = 1u;
+                continue;
+            }
+            if (pat_contains_ci(p, "override_patch")) {
+                active_bank = 0u;
+                continue;
+            }
+            if (pat_starts_ci(p, "end_multipatch")) {
+                in_drum = 0u;
+                active_bank = 1u;
+                continue;
+            }
+
+            if (pat_starts_ci(p, "bank") && (p[4] == ' ' || p[4] == '\t')) {
                 const char *q = p + 5;
                 int32_t bn = 0;
                 if (pat_parse_int(&q, &bn)) {
@@ -190,22 +271,22 @@ HX_NO_SSE static int32_t pat_load_cfg_file(const char *cfg_path,
                 }
                 continue;
             }
-            if ((p[0] == 'd' || p[0] == 'D') && (p[1] == 'r' || p[1] == 'R') &&
-                (p[2] == 'u' || p[2] == 'U') && (p[3] == 'm' || p[3] == 'M')) {
-                while (*p && *p != ' ' && *p != '\t') p++;
+            if (pat_starts_ci(p, "drum")) {
+                const char *q = p;
+                while (*q && *q != ' ' && *q != '\t') q++;
                 int32_t dn = 0;
-                if (pat_parse_int(&p, &dn)) {
+                if (pat_parse_int(&q, &dn)) {
                     in_drum = 1u;
                     active_bank = (dn == 0) ? 1u : 0u;
                 }
                 continue;
             }
-            if ((p[0] == 'd' || p[0] == 'D') && (p[1] == 'i' || p[1] == 'I') &&
-                (p[2] == 'r' || p[2] == 'R') && (p[3] == ' ' || p[3] == '\t')) {
-                p += 4;
-                while (*p == ' ' || *p == '\t') p++;
-                if (*p != '\0') {
-                    pat_strcpy_n(out_dir, p, out_dir_sz);
+            if (pat_starts_ci(p, "dir") && (p[3] == ' ' || p[3] == '\t')) {
+                const char *q = p + 4;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q != '\0') {
+                    pat_strcpy_n(out_dir, q, out_dir_sz);
+                    pat_strip_trailing_sep(out_dir);
                 }
                 continue;
             }
@@ -214,13 +295,17 @@ HX_NO_SSE static int32_t pat_load_cfg_file(const char *cfg_path,
 
             int32_t idx = 0;
             if (!pat_parse_int(&p, &idx)) continue;
-            while (*p == ' ' || *p == '\t') p++;
+            while (*p == ' ' || *p == '\t' || *p == '=') {
+                if (*p == '=') is_ini = 1u;
+                p++;
+            }
             if (*p == '\0') continue;
 
-            /* Extract token up to whitespace */
+            /* Extract token up to whitespace or comma */
             char tok[HX_PAT_NAME_LEN];
             uint32_t tl = 0u;
-            while (tl + 1u < HX_PAT_NAME_LEN && *p != '\0' && *p != ' ' && *p != '\t') {
+            while (tl + 1u < HX_PAT_NAME_LEN && *p != '\0' &&
+                   *p != ' ' && *p != '\t' && *p != ',') {
                 tok[tl++] = *p++;
             }
             tok[tl] = '\0';
@@ -234,12 +319,25 @@ HX_NO_SSE static int32_t pat_load_cfg_file(const char *cfg_path,
             } else if (idx >= 0 && idx < 128) {
                 pat_strcpy_n(mel_tbl[idx], tok, HX_PAT_NAME_LEN);
                 entries++;
+            } else if (idx == 128 && !is_ini) {
+                pat_strcpy_n(mel_128, tok, HX_PAT_NAME_LEN);
+                saw_128 = 1u;
+                entries++;
             }
         }
         if (nread < sizeof(g_io_buf)) break;
     }
 
     CloseHandle(hf);
+
+    /* Gravis 4.11 DEFAULT.CFG uses 1..128 melodic numbering; shift to 0..127 */
+    if (!is_ini && saw_128) {
+        for (uint32_t k = 0u; k < 127u; k++) {
+            pat_strcpy_n(mel_tbl[k], mel_tbl[k + 1u], HX_PAT_NAME_LEN);
+        }
+        pat_strcpy_n(mel_tbl[127], mel_128, HX_PAT_NAME_LEN);
+    }
+
     if (entries > 0u && out_dir[0] == '\0') {
         pat_dirname(cfg_path, out_dir, out_dir_sz);
     }
@@ -672,9 +770,9 @@ HX_NO_SSE void hx_gus_pat_init(hx_audio_state_t *st) {
     if (dlen > 0u && dlen < sizeof(env_dir)) {
         env_dir[dlen] = '\0';
         static const char *const gm_candidates[3] = {
-            "DEFAULT.CFG",
+            "ULTRASND.INI",
             "MIDI\\DEFAULT.CFG",
-            "ULTRAMID.INI"
+            "DEFAULT.CFG"
         };
         char cfg_path[160];
         for (uint32_t i = 0u; i < 3u; i++) {

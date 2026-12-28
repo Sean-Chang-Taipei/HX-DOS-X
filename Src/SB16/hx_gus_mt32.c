@@ -1,31 +1,34 @@
 #include "gus_midi.h"
 
-/* Official Roland MT-32 Factory Patch (0..127) -> General MIDI Program (0..127) map */
+/* Authentic Roland MT-32 / CM-32L Factory Patch (0..127) -> General MIDI Program (0..127) map */
 static const uint8_t g_mt32_to_gm[128] = {
-    /* 00..15: Piano / Keys */
-      0u,   1u,   2u,   4u,   5u,   5u,   4u,   7u,
-      6u,   6u,   7u,   4u,   4u,   2u,   1u,   0u,
-    /* 16..31: Organ / Accordion / Strings-like */
-     16u,  17u,  18u,  19u,  20u,  21u,  22u,  23u,
-     16u,  18u,  19u,  20u,  21u,  22u,  23u,  16u,
-    /* 32..47: Bass / Synth Bass */
-     32u,  33u,  34u,  35u,  36u,  37u,  38u,  39u,
-     32u,  33u,  34u,  35u,  36u,  37u,  38u,  39u,
-    /* 48..63: Strings / Orchestra / Harp / Timpani */
-     48u,  48u,  49u,  50u,  40u,  41u,  42u,  43u,
-     44u,  45u,  46u,  47u,  52u,  53u,  54u,  55u,
-    /* 64..79: Brass / Reed / Pipe */
-     56u,  57u,  58u,  59u,  60u,  61u,  62u,  63u,
-     64u,  65u,  66u,  67u,  68u,  69u,  70u,  71u,
-    /* 80..95: Pipe / Flute / Synth Lead */
-     72u,  73u,  74u,  75u,  76u,  77u,  78u,  79u,
-     80u,  81u,  82u,  83u,  84u,  85u,  86u,  87u,
-    /* 96..111: Guitar / Plucked / Chromatic */
-     24u,  25u,  26u,  27u,  28u,  29u,  30u,  31u,
-      8u,   9u,  10u,  11u,  12u,  13u,  14u,  15u,
-    /* 112..127: Synth Pad / SFX / Percussive */
-     88u,  89u,  90u,  91u,  92u,  93u,  94u,  95u,
-    104u, 105u, 106u, 107u, 114u, 115u, 116u, 118u
+    /* 00..07: AcouPiano1..3, ElecPiano1..4, HonkyTonk */
+      0u,   1u,   2u,   4u,   4u,   5u,   5u,   3u,
+    /* 08..15: Elec Org 1..4, Pipe Org 1..3, Accordion */
+     16u,  17u,  18u,  16u,  19u,  19u,  20u,  21u,
+    /* 16..23: Harpsi 1..3, Clavi 1..3, Celesta 1..2 */
+      6u,   6u,   6u,   7u,   7u,   7u,   8u,   8u,
+    /* 24..31: Syn Brass 1..4, Syn Bass 1..4 */
+     62u,  63u,  62u,  63u,  38u,  39u,  38u,  39u,
+    /* 32..47: Fantasy..SquareWave */
+     88u,  99u,  91u,  98u,  97u,  99u,  14u,  54u,
+    102u,  96u,  68u, 102u,  87u,  88u,  52u,  80u,
+    /* 48..63: Str Sect 1..3, Pizz, Violin, Cello, Contrabass, Harp, Guitar, Sitar */
+     48u,  48u,  49u,  45u,  40u,  40u,  42u,  42u,
+     43u,  46u,  46u,  24u,  25u,  27u,  26u, 104u,
+    /* 64..71: Acou Bass 1..2, Elec Bass 1..2, Slap Bass 1..2, Fretless 1..2 */
+     32u,  32u,  33u,  34u,  36u,  37u,  35u,  35u,
+    /* 72..87: Flute, Piccolo, Recorder, Panpipes, Sax, Clarinet, Oboe, Engl Horn, Bassoon, Harmonica */
+     73u,  73u,  72u,  72u,  74u,  75u,  65u,  66u,
+     64u,  67u,  71u,  71u,  68u,  69u,  70u,  22u,
+    /* 88..96: Trumpet 1..2, Trombone 1..2, Fr Horn 1..2, Tuba, Brs Sect 1..2 */
+     56u,  56u,  57u,  57u,  60u,  60u,  58u,  61u,  61u,
+    /* 97..111: Vibe, Syn Mallet, Wind Bell, Glock, Tube Bell, Xylo, Marimba, Koto, Sho, Shaku, Whistle, Bottle, Breath */
+     11u,  11u,  12u,  14u,   9u,  14u,  13u,  12u,
+    107u, 109u,  77u,  78u,  78u,  76u,  75u,
+    /* 112..127: Timpani, Tom, Snare, Perc, Taiko, Cymbal, Castanets, Triangle, Orche Hit, Phone, Bird, OneNote, Water, Jungle */
+     47u, 117u, 118u, 118u, 115u, 116u, 116u, 119u,
+    115u, 112u,  55u, 124u, 123u,  55u,  98u, 115u
 };
 
 /* MT-32 part state (Parts 0..7 = melodic, Part 8 = rhythm) */
