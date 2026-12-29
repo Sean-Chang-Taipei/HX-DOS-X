@@ -13,7 +13,7 @@
 | **2D / AGP GPU** | NVIDIA GeForce2 MX 64MB AGP |
 | **3D GPU** | 3dfx Voodoo2 12MB |
 | **Audio** | Gravis Ultrasound MAX (GF1 / CS4231) |
-| **Storage** | 8GB CompactFlash IDE |
+| **Storage** | 1GB CompactFlash IDE (FreeDOS 1.4 dev/test card; migrated from faulty 8GB FAT32 CF) |
 
 ---
 
@@ -63,6 +63,7 @@ Key architectural invariants:
 #### Future Audio Backlog — DOS Retro Game SDK & Open-Source SoundFont Licensing
 - **Project Positioning**: HX-DOS-X targets **new DOS Retro Game development** as an SDK/runtime library. MT-32 / CM-32L support is strictly for legacy compatibility and testing (Roland ROMs and derived `.PAT` banks are never bundled or redistributed).
 - **Planned Enhancement**: Add `HX_GM_CFG` environment override in `Src/SB16/hx_gus_pat.c` (taking priority over `ULTRADIR`) and an offline `.SF2` → GUS 8.3 `.PAT` baker (`bake_sf2_pat`, 16-bit, `<= 32 KB` per patch) for redistributable GM banks.
+- **Physical Redbook CD-DA Excluded**: CD-ROM analog audio is out of scope; Retro Game SDK digital music streaming targets `DSOUND.DLL` (WAV / MOD / optional freestanding Ogg Vorbis).
 - **Candidate Open-Source SoundFont License Audit**:
   | SoundFont | Author / License | Redistributable in Retro Game SDK? | Notes & Caveats |
   | :--- | :--- | :--- | :--- |
@@ -70,8 +71,11 @@ Key architectural invariants:
   | **GeneralUser GS** | S. Christian Collins / **License v2.0 (Custom Permissive)** | ✅ Yes (with caveat) | Explicitly permits commercial music, modifying/repackaging (incl. `.PAT` baking), and bundling in free or commercial software/games; requires attribution and no direct hotlinking to author's download files. Caveat: author notes legacy free-internet samples collected since 2000 lack a 100% formal provenance audit (zero claims reported in 25+ years). |
   | **FluidR3_GM** | Frank Wen (© 2000–2002, 2008) / **MIT License** | ✅ Yes (Recommended) | Standard permissive license allowing modification, `.PAT` baking (~141 MB `.SF2` shrinks to ~5 MB baked 8.3 `.PAT`), and commercial/closed-source game bundling with copyright notice only. |
 
-### Milestone 3 — NVIDIA GeForce2 MX Linear Framebuffer & SSE1 Blitter (`DDRAW.DLL` / `VESA32.DLL`) *(Planned)*
-- Accelerate `DDRAW.DLL` surface locking, color-conversion, and `Blt`/`BltFast` paths in C using Katmai SSE1 (`movntps` / `prefetchnta` / 64-byte unrolled copies) over AGP linear framebuffer.
+### Milestone 3 — NVIDIA GeForce2 MX Linear Framebuffer & SSE1 Blitter (`DDDRAW.DLL` / `VESA32.DLL`) *(In Progress)*
+See [`docs/NV11_DDRAW_SPEC.md`](NV11_DDRAW_SPEC.md) for verified register maps, locked target matrix, and real-hardware `NVPROBE` baseline.
+- **Phase 3A (`DDDRAW.DLL` + `VESA32.DLL`)**: Katmai SSE1 blitter (`hx_ddraw_blt.c` + `HX_NO_SSE` 386 fallback) for strided copy, `ColorFill`, `SrcColorKey`/`DstColorKey`, nearest stretch, and 16↔32bpp conversion; `BltFast` bug fix; `IDirectDrawClipper` clip lists; DX4/DX7 methods (`TestCooperativeLevel`, `RestoreAllSurfaces`, `GetDeviceIdentifier`); CLI-free VSync polling protecting GUS IRQ 5.
+- **Phase 3B (`hx_nv11_2d.c`)**: GeForce2 MX (`10DE:0110`) PCI/MMIO 2D DMA engine, VRAM offscreen surface allocator, HW `GdiRect` fill, VRAM→VRAM `ImageBlit`, and `ScaledImage`.
+- **Phase 3C (`PVIDEO` Overlay)**: Hardware YUV overlay (`YUY2`/`UYVY`, SSE1 `YV12`/`I420` packer) wired to `UpdateOverlay` / `GetFourCCCodes`.
 
 ### Milestone 4 — 3dfx Voodoo2 Hardware 3D Acceleration (`D3D` / Glide) *(Planned)*
 - Add C-based 3dfx Voodoo2 SST-2 / Glide3x Direct3D HAL/rasterizer bridge for 12MB Voodoo2 hardware.

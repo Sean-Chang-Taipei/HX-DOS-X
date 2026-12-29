@@ -186,3 +186,90 @@ All new C modules compile via `hx_add_c_objects()` (`-m32 -march=pentium3 -msse 
 ### Phase 3C — NV11 `PVIDEO` Hardware YUV Overlay
 - Add `PVIDEO` overlay support (`YUY2`, `UYVY`, plus SSE1/MMX `YV12`/`I420` → `YUY2` pack) wired to `IDirectDraw::GetFourCCCodes` and `IDirectDrawSurface::UpdateOverlay` / `SetOverlayPosition` / `GetOverlayPosition`.
 - **Verification**: Real Pentium III `TEST_M3C.EXE` displaying animated YUV test patterns / scaling with hardware colorkey & tear-free double buffering.
+
+---
+
+## 5. Locked Target Resolution & Color Depth Matrix (2D & Future 3D Parity)
+
+To avoid wasting effort on obscure modes and to align 2D (`DDDRAW`/`VESA32`) cleanly with future 3D (`GeForce2 MX` vs `Voodoo2 12MB`), Milestone 3 locks the following priority matrix:
+
+| Resolution | 8bpp (Palette) | 16bpp (`RGB565`) | 32bpp (`X8R8G8B8`) | Future 3D Backend Rule |
+| :--- | :--- | :--- | :--- | :--- |
+| **`320×200` / `320×240`** | ✅ Classic retro | ✅ Classic retro | — | 2D / software / optional |
+| **`640×480`** | ✅ Classic retro | ✅ Primary | ✅ High-color | **Both** Voodoo2 12MB & GeForce2 MX |
+| **`800×600`** | Optional (if VBE) | ✅ Primary (max Voodoo2 3D) | ✅ High-color | Voodoo2 12MB (16bpp) / GeForce2 MX |
+| **`1024×768`** | — | ✅ GeForce2 MX | ✅ GeForce2 MX | **GeForce2 MX exclusive** (Voodoo2 cannot run 1024×768) |
+
+### Color Depth Policy
+- **Primary**: **`16bpp (RGB565)`** (native Voodoo2 format, half the AGP/VRAM bandwidth of 32bpp, native NV11 2D/Overlay support) and **`32bpp (X8R8G8B8)`** (4-pixel 16-byte SSE1 alignment, GeForce2 MX high-resolution mode).
+- **Classic Retro**: **`8bpp` palette-indexed** (`320×200`, `640×480`) for legacy DOS games.
+- **Explicitly skipped / unsupported**: `15bpp (RGB555)` and packed `24bpp`.
+
+---
+
+## 6. Real-Hardware Verification & Quantitative Benchmark Methodology
+
+Because no NV11 emulator exists, every Milestone 3 claim must be proven on real Pentium III + GeForce2 MX hardware via deterministic readback checks and RDTSC timing — never by eyeballing alone.
+
+### 6.1 Pre-Implementation Read-Only Hardware Probe (`NVPROBE.EXE`)
+Run `tools/hx_nvprobe/nvprobe.c` (`NVPROBE.EXE`) before writing Phase 3A/3B driver code. It performs **zero GPU state writes** and logs to both console and `NVPROBE.TXT`:
+- CPU vendor, family/model/stepping, `MMX`/`FXSR`/`SSE1`/`SSE2`/`MTRR`, and calibrated RDTSC Hz.
+- PCI scan (`0xCF8`/`0xCFC`) for all Display (`class 0x03`), NVIDIA (`10DE`), and 3dfx (`121A`) devices with `BAR0`/`BAR1`/`BAR2`/IRQ.
+- Read-only NVIDIA `BAR0` snapshot (`PMC_BOOT_0`, `PFB_CSTATUS` VRAM size, `PEXTDEV_BOOT_0`, `PGRAPH_STATUS`, `PCRTC0_START`, `PVIDEO_BUFFER`).
+- Full VBE 2.0/3.0 capability & locked target mode matrix audit via `VESA32.DLL`.
+- Non-destructive offscreen LFB bandwidth probe (`+4 MB` offset in text mode) measuring `SYS→SYS`, `CPU→VRAM` (scalar vs SSE1 `movntps`), `VRAM→SYS`, and estimating PIII MTRR Write-Combining (`WC` vs `UC`).
+
+### 6.2 Pixel Correctness (Gold-Reference + `CRC32` Readback)
+- Every test embeds a pure scalar reference renderer and computes `CRC32` over the destination surface (including VRAM readback):
+  - **Phase 3A (SSE1 vs 386)** & **Phase 3B (NV11 Fill / 1:1 `ImageBlit`)**: must be **bit-exact** (`CRC32` identical, 0 pixel mismatch). Any mismatch prints the first failing `(x, y)` coordinate with expected vs actual color.
+  - **Phase 3B bilinear `ScaledImage` (`0x77`)**: verify corner colors, gradient monotonicity, and max per-channel tolerance.
+  - **Phase 3C (`PVIDEO` Overlay)**: verify SSE1 `YV12→YUY2` packer `CRC32`, poll `BAR0+0x8700` to confirm HW double-buffer flip advances with VBlank, and render a magenta colorkey box with white crosshairs so overlay absence/presence is unmistakable.
+
+### 6.3 Same-Run A / B / C RDTSC Benchmark & Hardware FIFO Proof
+Using calibrated **501.1 MHz `RDTSC`**, each test compares three paths in the same run:
+- **A (Baseline)**: `HX_VIDEO=vesa` + `DKRNL32=512` (pure 386 path)
+- **B (SSE1)**: `HX_VIDEO=vesa` (Katmai SSE1 path)
+- **C (NV11 HW)**: `HX_VIDEO=nv11` (GeForce2 MX 2D DMA engine)
+
+Mandatory anti-fallback guard: Path C must report non-zero **`HW_BLT_OPS`** and non-zero **`FIFO READ_GET` DWORD consumption** (`== 0` => `FAIL`).
+
+Five core metrics recorded automatically to `C:\HXTEST\M3_LOG.TXT`:
+1. `VRAM → VRAM Blit` (`800×600×32bpp`, exposes ~50–100× AGP vs internal VRAM gap).
+2. `Solid ColorFill` (`800×600×32bpp`).
+3. `SYS → VRAM Blit` (`640×480×16bpp` & `800×600×32bpp`, exposes LFB/MTRR WC bandwidth).
+4. `500 × 64×64 ColorKey Sprites / frame` (2D retro game load).
+5. `120-frame VSync Flip` with concurrent GUS audio playback (frame interval mean/jitter ≈ 16.67 ms ± 0.5 ms and max audio IRQ gap).
+
+---
+
+## 7. Verified Real-Hardware Baseline (FreeDOS 1.4 on 1GB FAT16 CF Card)
+
+Captured from clean `D:\HXTEST\NVPROBE.TXT` (2,948 bytes, 0 SHA256 mismatches across 8 core binaries, `D:` `Healthy`) on the dedicated **1GB FAT16 CF card** booted under **FreeDOS 1.4**:
+
+### 7.1 CPU & PCI Topology
+- **CPU**: `GenuineIntel` Pentium III 500MHz Katmai (`Sig=0x00000673`, `Family=6, Model=7, Step=3`), `MMX=1, FXSR=1, SSE1=1, SSE2=0, MTRR=1`, `QPF=501,134,880 Hz`.
+- **PCI `1:0.0` (2D / AGP GPU)**: NVIDIA GeForce2 MX (**NV11 Rev B2**), `VID:DID=0x10DE:0x0110`, `Cls=0x03:0x00`, `Cmd=0x0007`, `IRQ=11`, `BAR0=0xEC000000` (MMIO), `BAR1=0xE0000008` (LFB).
+  - `PMC_BOOT_0 = 0x011000B2`
+  - `PFB_CSTATUS = 0x04000000` (**64 MB VRAM**)
+  - `PEXTDEV_BOOT0 = 0x800045C3` (**crystal = 14318 kHz**)
+  - `PGRAPH_STATUS = 0x04000000`, `PCRTC0_START = 0x00000000`, `PVIDEO_BUFFER = 0x0005012C`
+- **PCI `0:9.0` (3D GPU)**: 3dfx Voodoo2 12MB (`SST-2`), `VID:DID=0x121A:0x0002`, `Rev=0x02`, `Cls=0x04:0x00`, `Cmd=0x0002`, `BAR0=0xEE000008`.
+
+### 7.2 VBE 3.0 & Locked Target Matrix Verification
+- `VBE_VER=3.0`, `OEM='NVidia'`, `VRAM=64 MB (65536 KB)`, `Caps=0x00000001`.
+- `TOTAL_GFX_MODES=28`, `TOTAL_LFB_MODES=25` (only `8`/`16`/`32bpp` present; zero `15`/`24bpp`).
+- Pixel layouts: `16bpp = RGB565` (`5/6/5 pos 11/5/0`), `32bpp = XRGB8888` (`8/8/8 pos 16/8/0`).
+- **12 / 12 locked target matrix modes verified `OK` with `LFB=YES`**:
+  - `320×200`: `8bpp` (`0x0130`), `16bpp` (`0x010E`)
+  - `320×240`: `8bpp` (`0x0134`), `16bpp` (`0x0135`)
+  - `640×480`: `8bpp` (`0x0101`), `16bpp` (`0x0111`), `32bpp` (`0x0112`)
+  - `800×600`: `8bpp` (`0x0103`), `16bpp` (`0x0114`), `32bpp` (`0x0115`)
+  - `1024×768`: `16bpp` (`0x0117`), `32bpp` (`0x0118`)
+
+### 7.3 LFB Bandwidth Baseline (`+4 MB` Offscreen Probe)
+| Transfer Path | Scalar Baseline | Katmai SSE1 | Ratio / Notes |
+| :--- | :---: | :---: | :--- |
+| **`SYS → SYS`** | `126 MB/s` | `211 MB/s` | **1.67×** |
+| **`CPU → VRAM`** | `47 MB/s` | `88 MB/s` | **1.87×** (`verify_mismatch=0`, `MTRR_WC_ESTIMATE=LOW/PARTIAL`) |
+| **`VRAM → SYS` read** | `6 MB/s` | — | Confirms Phase 3B NV11 HW `ImageBlit` potential (>100× vs CPU readback) |
+
