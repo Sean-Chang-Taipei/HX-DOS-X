@@ -272,6 +272,28 @@ local	svi:SVGAINFO
 			mov edx, [ecx].DDOBJ.dwVideoTotal
 			sub edx, eax
 			mov [ecx].DDOBJ.dwVideoFree, edx
+ifdef ?HX_DDRAW_ACCEL
+			movzx eax, svi.ModeAttributes
+			.if (eax & VESAATTR_IS_GFX_MODE)
+				push ecx
+				movzx eax, svi.BytesPerScanLine
+				push eax
+				movzx eax, svi.BitsPerPixel
+				push eax
+				movzx eax, svi.YResolution
+				push eax
+				movzx eax, svi.XResolution
+				push eax
+				push [ecx].DDOBJ.dwVideoTotal
+				push svi.PhysBasePtr
+				call hx_nv11_on_mode_set
+				call hx_nv11_vram_free_bytes
+				pop ecx
+				.if (eax)
+					mov [ecx].DDOBJ.dwVideoFree, eax
+				.endif
+			.endif
+endif
 			mov eax, esi
 			movzx edx, svi.ModeAttributes
 		.endif
@@ -943,6 +965,9 @@ RestoreDisplayMode proc uses ebx pThis:ptr DDOBJ
 	.if (!([ebx].DDOBJ.dwFlags & DDOBJF_MODESET))
 		jmp done
 	.endif
+ifdef ?HX_DDRAW_ACCEL
+	invoke hx_nv11_on_mode_restore
+endif
 	and byte ptr [ebx].DDOBJ.dwFlags, not (DDOBJF_MODESET or DDOBJF_MODESET2)
 	.if ((![ebx].DDOBJ.pVStateBuffer) && (g_lpfnChangeDisplaySettingsA))
 		@strace <"DirectDraw::RestoreDisplayMode: using ChangeDisplaySettings to restore state">
@@ -1203,6 +1228,16 @@ _GetAvailableVidMem proc pThis:ptr DDOBJ,pDDCaps:ptr DDCAPS_DX1,
 @@:
 	mov ecx, lpdwFree
 	jecxz @F
+ifdef ?HX_DDRAW_ACCEL
+	push edx
+	push ecx
+	invoke hx_nv11_vram_free_bytes
+	pop ecx
+	pop edx
+	.if (eax)
+		mov [edx].DDOBJ.dwVideoFree, eax
+	.endif
+endif
 	mov eax, [edx].DDOBJ.dwVideoFree
 	mov [ecx], eax
 @@:

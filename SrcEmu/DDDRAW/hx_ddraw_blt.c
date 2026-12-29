@@ -20,6 +20,7 @@
 #include "hxdosx/types.h"
 #include "hxdosx/x86_io.h"
 #include "hxdosx/ddraw_blt.h"
+#include "hxdosx/nv11_2d.h"
 
 extern uint32_t HX_STDCALL GetEnvironmentVariableA(const char *lpName,
                                                    char *lpBuffer,
@@ -82,6 +83,7 @@ HX_STDCALL HX_NO_SSE void hx_ddraw_blt_init(void) {
     uint32_t has_sse1 = 0u;
     uint32_t dkf_nosse = 0u;
     uint32_t force_386 = 0u;
+    uint32_t allow_nv11 = 1u;
     char buf[32];
     uint32_t n;
 
@@ -109,18 +111,22 @@ HX_STDCALL HX_NO_SSE void hx_ddraw_blt_init(void) {
     n = GetEnvironmentVariableA("HX_VIDEO", buf, (uint32_t)sizeof(buf));
     if (n > 0u && n < (uint32_t)sizeof(buf)) {
         if (str_ieq(buf, "386") || str_ieq(buf, "nosse")) {
-            force_386 = 1u;
+            force_386  = 1u;
+            allow_nv11 = 0u;
+        } else if (str_ieq(buf, "vesa") || str_ieq(buf, "sse1")) {
+            allow_nv11 = 0u;
         }
     }
 
     g_ddraw_use_sse1 = (has_sse1 && !dkf_nosse && !force_386) ? 1u : 0u;
     g_ddraw_blt_inited = 1u;
+    hx_nv11_init(allow_nv11);
 }
 
 HX_STDCALL HX_NO_SSE uint32_t hx_ddraw_get_device_id(void *lpDDID, uint32_t dwFlags) {
     uint8_t *p = (uint8_t *)lpDDID;
+    HX_NV11_STATS st;
     uint32_t i;
-    (void)dwFlags;
 
     if (!p) {
         return HX_DDERR_INVALIDPARAMS;
@@ -129,21 +135,35 @@ HX_STDCALL HX_NO_SSE uint32_t hx_ddraw_get_device_id(void *lpDDID, uint32_t dwFl
         hx_ddraw_blt_init();
     }
 
+    if (dwFlags == HX_DDID_NV11_STATS_FLAG) {
+        hx_nv11_get_stats((HX_NV11_STATS *)lpDDID);
+        return HX_DD_OK;
+    }
+
+    hx_nv11_get_stats(&st);
+
     /* sizeof(DDDEVICEIDENTIFIER) = 512 + 512 + 8 + 16 + 16 = 1064 bytes */
     for (i = 0u; i < HX_DDID_SIZE; i++) {
         p[i] = 0u;
     }
 
     str_copy_fixed((char *)(p + 0u), "dddraw.dll", 512u);
-    if (g_ddraw_use_sse1) {
+    if (st.active) {
+        str_copy_fixed((char *)(p + 512u), "HX-DOS-X DirectDraw (NVIDIA NV11 2D HW)", 512u);
+    } else if (g_ddraw_use_sse1) {
         str_copy_fixed((char *)(p + 512u), "HX-DOS-X DirectDraw (VESA/SSE1)", 512u);
     } else {
         str_copy_fixed((char *)(p + 512u), "HX-DOS-X DirectDraw (VESA/386)", 512u);
     }
 
-    /* liDriverVersion at +1024: 3.10.0.1 */
+    /* liDriverVersion at +1024: 3.20.0.1 */
     *(uint32_t *)(p + 1024u) = 0x00000001u;
-    *(uint32_t *)(p + 1028u) = 0x0003000Au;
+    *(uint32_t *)(p + 1028u) = 0x00030014u;
+    if (st.hw_present) {
+        *(uint32_t *)(p + 1032u) = st.vendor_id;
+        *(uint32_t *)(p + 1036u) = st.device_id;
+        *(uint32_t *)(p + 1044u) = st.revision;
+    }
 
     return HX_DD_OK;
 }
@@ -1044,6 +1064,16 @@ HX_STDCALL HX_NO_SSE uint32_t hx_ddraw_blt_exec(const HX_DD_BLT_PARAMS *p) {
     }
 
     clip_count = (p->clipCount > 0u && p->clipRects != HX_NULL) ? p->clipCount : 1u;
+
+    if (hx_nv11_is_active()) {
+        if (hx_nv11_try_blt(p)) {
+            return HX_DD_OK;
+        }
+        if (((p->dst->dwCaps & HX_DDSCAPS_VIDEOMEMORY) != 0u) ||
+            (p->src && ((p->src->dwCaps & HX_DDSCAPS_VIDEOMEMORY) != 0u))) {
+            hx_nv11_sync();
+        }
+    }
 
     if ((p->dwFlags & HX_DDBLT_COLORFILL) != 0u) {
         return blt_exec_colorfill(p, &drect, clip_count);

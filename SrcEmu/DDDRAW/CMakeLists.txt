@@ -60,9 +60,10 @@ set(DDDRAW_C_OBJS "")
 if(HX_ENABLE_DDRAW_ACCEL)
     hx_add_c_objects(
         OUT_OBJS DDDRAW_C_OBJS
-        SOURCES hx_ddraw_blt.c
+        SOURCES hx_ddraw_blt.c hx_nv11_2d.c
         DEPENDS
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/ddraw_blt.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/nv11_2d.h"
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/types.h"
             "${CMAKE_SOURCE_DIR}/Include/hxdosx/x86_io.h"
     )

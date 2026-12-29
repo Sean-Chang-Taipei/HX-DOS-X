@@ -20,6 +20,10 @@ DllMain proc public hModule:dword, reason:dword, reserved:dword
 
 	.if (reason == DLL_PROCESS_ATTACH)
 		invoke DisableThreadLibraryCalls, hModule
+ifdef ?HX_DDRAW_ACCEL
+	.elseif (reason == DLL_PROCESS_DETACH)
+		invoke hx_nv11_shutdown
+endif
 	.endif
 	mov eax,1
 	ret

@@ -292,3 +292,25 @@ Captured from clean `D:\HXTEST\M3A_LOG.TXT` and real-hardware video `VID_2026122
     - **`AVG_FLIP_US`**: `34,160 µs` (29.3 Hz) → **`16,696 µs` (59.9 Hz, 0 dropped frames across 50 VBlanks)**
     - **`AUDIO_BPS`**: `~58,600 B/s` (stuttering) → **`196,256 B/s`** (clean continuous 440 Hz tone verified in video, 0 dropouts)
 
+---
+
+## 9. Verified Real-Hardware Phase 3B Results (Pentium III 500MHz + GeForce2 MX NV11)
+
+Captured from clean `D:\HXTEST\M3B_LOG.TXT` on real Pentium III 500MHz Katmai + NVIDIA GeForce2 MX 64MB (`NV11`, `10DE:0110`) + Gravis UltraSound (`ExitCode=0`, clean text-mode restoration):
+
+- **Device Discovery**: `DDID desc=HX-DOS-X DirectDraw (NVIDIA NV11 2D HW)`, `NV11_PRESENT=1`, `NV11_ACTIVE=1`, `VID:DID=0x000010DE:0x00000110`, `VRAM_MB=64`.
+- **Hardware Execution Proof**: `M3B_HW_PROOF=PASS` (`FILL=3`, `BLIT=2`, `STRETCH=2`, `FIFO_DW=85`, `GET=130 == PUT=130`, `FAULT=0`).
+- **Correctness**:
+  - `M3B_CRC=PASS`: bit-exact `CRC32` for VRAM `ColorFill`, 1:1 `ImageBlit`, overlapping scroll, and 2-rect Clipper.
+  - `M3B_STRETCH=PASS`: `ScaledImage (0x77)` upscale & downscale corner/gradient verification passed.
+  - `M3B_TEST=PASS`.
+- **MMIO VSync Flip + GUS Audio Concurrency**:
+  - `M3B_VSYNC_AUDIO=PASS`: `VSYNC_FLIPS=40`, `HW_FLIPS=40` (direct `PCRTC[0x800]` MMIO flips), `AVG_FLIP_US=16,155 µs` (~61.9 Hz), `AUDIO_DELTA=131,072`, `AUDIO_BPS=201,423 B/s` (glitch-free continuous audio).
+- **Same-Run A / B / C Throughput Benchmarks (`800×600×32bpp`)**:
+  | Operation | A: 386 Baseline | B: Katmai SSE1 | C: NV11 2D HW | Speedup (HW vs 386 / SSE1) |
+  | :--- | :---: | :---: | :---: | :---: |
+  | `VRAM → VRAM Blit` | `6 MB/s` | `10 MB/s` | **`1,405 MB/s`** | **234×** / **140×** |
+  | `VRAM Solid Fill` | `49 MB/s` | `99 MB/s` | **`2,836 MB/s`** | **58×** / **28.6×** |
+  | `VRAM → VRAM Stretch` (`256×256→800×600×32`) | `5 MB/s` | `5 MB/s` | **`1,570 MB/s`** | **314×** / **314×** |
+  - Benchmark FIFO stress: `NV11_BENCH_FIFO_DWORDS=4490`, `FILL_OPS=256`, `BLIT_OPS=256`, `STRETCH_OPS=128`, `FAULT=0`.
+

@@ -130,6 +130,9 @@ endif
 FDDSF_ALLOCATED	equ 1
 FDDSF_VIRTALLOC	equ 2
 FDDSF_FLIPSCHED	equ 4
+ifdef ?HX_DDRAW_ACCEL
+FDDSF_NV11VRAM	equ 8
+endif
 
 		.DATA
 
@@ -406,6 +409,10 @@ Release proc uses ebx pThis:dword
 				.else
 					invoke LocalFree, [ebx].DDSF.lpSurface
 				.endif
+ifdef ?HX_DDRAW_ACCEL
+			.elseif ([ebx].DDSF.dwFlags & FDDSF_NV11VRAM)
+				invoke hx_nv11_vram_free, [ebx].DDSF.lpSurface
+endif
 			.endif
 			xor ecx, ecx
 			xchg ecx, [ebx].DDSF.lpClipper
@@ -1303,9 +1310,14 @@ endif
 		mov eax, [ebx].DDSF.lpSurface
 		sub eax, [ebx].DDSF.lpVidStart
 ifdef ?HX_DDRAW_ACCEL
-		mov ecx, dwFlags
-		or ecx, DDFLIP_NOVSYNC
-		invoke SetVesaDisplayStart, eax, [ebx].DDSF.lPitch, ecx
+		push eax
+		invoke hx_nv11_flip, eax
+		pop edx
+		.if (!eax)
+			mov ecx, dwFlags
+			or ecx, DDFLIP_NOVSYNC
+			invoke SetVesaDisplayStart, edx, [ebx].DDSF.lPitch, ecx
+		.endif
 		or byte ptr [ebx].DDSF.dwFlags, FDDSF_FLIPSCHED
 		test dwFlags, DDFLIP_NOVSYNC
 		.if (ZERO?)
@@ -1657,6 +1669,16 @@ Lock_ proc pThis:dword, pRect:dword, pDDSurfaceDesc:ptr DDSURFACEDESC, dwFlags:D
 
 		mov edx,pDDSurfaceDesc
 		mov ecx,pThis
+ifdef ?HX_DDRAW_ACCEL
+		test [ecx].DDSF.ddsCaps.dwCaps, DDSCAPS_VIDEOMEMORY
+		.if (!ZERO?)
+			push ecx
+			push edx
+			invoke hx_nv11_sync
+			pop edx
+			pop ecx
+		.endif
+endif
 
 		mov eax, [ecx].DDSF.dwWidth
 		mov [edx].DDSURFACEDESC.dwWidth, eax
@@ -2292,6 +2314,35 @@ local	dwBBCnt:dword
 			mov	eax, svi.PhysBasePtr
 ;		 .elseif (edx & (DDSCAPS_VIDEOMEMORY or DDSCAPS_OFFSCREENPLAIN)) 
 		.elseif (edx & DDSCAPS_VIDEOMEMORY) 
+ifdef ?HX_DDRAW_ACCEL
+			test dwMode, 1
+			.if (ZERO?)
+				mov eax, [ebx].DDSF.lPitch
+				add eax, 63
+				and eax, not 63
+				mov [ebx].DDSF.lPitch, eax
+			.endif
+			mov eax, [ebx].DDSF.dwHeight
+			mul [ebx].DDSF.lPitch
+			invoke hx_nv11_vram_alloc, eax
+			.if (eax)
+				or [ebx].DDSF.dwFlags, FDDSF_NV11VRAM
+				or [ebx].DDSF.ddsCaps.dwCaps, DDSCAPS_LOCALVIDMEM
+				@strace <"Create@DDSurface: surface in NV11 VRAM allocator">
+			.else
+				test dwMode, 1
+				.if (!ZERO?)
+					mov eax, [ebx].DDSF.dwHeight
+					mul [ebx].DDSF.lPitch
+					invoke AllocVideoMemory, lpDD, eax
+					and eax, eax
+					jz error2
+				.else
+					and [ebx].DDSF.ddsCaps.dwCaps, not (DDSCAPS_VIDEOMEMORY or DDSCAPS_LOCALVIDMEM)
+					jmp @alloc_sysmem
+				.endif
+			.endif
+else
 if ?NOVIDMEMSF
 			test dwMode,1
 			jz @F
@@ -2304,10 +2355,12 @@ endif
 			and eax, eax
 			jz error2
 			@strace <"Create@DDSurface: surface in video memory!!!">
+endif
 		.else
 			test [ebx].DDSF.ddsCaps.dwCaps, DDSCAPS_VIDEOMEMORY
 			jnz error
 @@:
+@alloc_sysmem:
 			mov eax, [ebx].DDSF.dwHeight
 			mul [ebx].DDSF.dwWidth
 			mul [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount

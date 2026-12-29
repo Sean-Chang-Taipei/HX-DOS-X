@@ -74,7 +74,7 @@ Key architectural invariants:
 ### Milestone 3 — NVIDIA GeForce2 MX Linear Framebuffer & SSE1 Blitter (`DDDRAW.DLL` / `VESA32.DLL`) *(In Progress)*
 See [`docs/NV11_DDRAW_SPEC.md`](NV11_DDRAW_SPEC.md) for verified register maps, locked target matrix, and real-hardware `NVPROBE` baseline.
 - **Phase 3A (`DDDRAW.DLL` + `VESA32.DLL`)** *(Complete — Verified on Real PIII 500MHz Hardware)*: Katmai SSE1 blitter (`hx_ddraw_blt.c` + `HX_NO_SSE` 386 fallback) for strided copy, `ColorFill`, `SrcColorKey`/`DstColorKey`, nearest stretch, and 16↔32bpp conversion (`SYS→VRAM 96 MB/s` [1.96×], `FILL 100 MB/s` [2.00×], bit-exact `CRC32`); `BltFast` bug fix; `IDirectDrawClipper` clip lists; DX4/DX7 methods (`TestCooperativeLevel`, `RestoreAllSurfaces`, `GetDeviceIdentifier`); `vbe2int` + `SwitchToThread` 60 Hz VSync (`16,696 µs/flip`, `196,256 B/s` glitch-free GUS audio).
-- **Phase 3B (`hx_nv11_2d.c`)**: GeForce2 MX (`10DE:0110`) PCI/MMIO 2D DMA engine, VRAM offscreen surface allocator, HW `GdiRect` fill, VRAM→VRAM `ImageBlit`, and `ScaledImage`.
+- **Phase 3B (`hx_nv11_2d.c`)** *(Complete — Verified on Real PIII 500MHz Hardware)*: GeForce2 MX (`10DE:0110`) PCI/MMIO 2D DMA engine, VRAM offscreen surface allocator, HW `GdiRect` fill, VRAM→VRAM `ImageBlit`, and `ScaledImage (0x77)` (`VRAM→VRAM Blit 1,405 MB/s [234×]`, `Solid Fill 2,836 MB/s [58×]`, `Stretch 1,570 MB/s [314×]`, `40/40 PCRTC[0x800] HW flips @ 16,155 µs`, `201,423 B/s` GUS audio, `FAULT=0`).
 - **Phase 3C (`PVIDEO` Overlay)**: Hardware YUV overlay (`YUY2`/`UYVY`, SSE1 `YV12`/`I420` packer) wired to `UpdateOverlay` / `GetFourCCCodes`.
 
 ### Milestone 4 — 3dfx Voodoo2 Hardware 3D Acceleration (`D3D` / Glide) *(Planned)*
