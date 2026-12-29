@@ -85,7 +85,45 @@ endif
 ddsCaps		DDSCAPS <>
 ddpfPixelFormat	DDPIXELFORMAT <>
 ddColorKey	DDCOLORKEY <>
+ifdef ?HX_DDRAW_ACCEL
+ddDestColorKey	DDCOLORKEY <>
+dwColorKeyFlags	dd ?
+endif
 DDSF	ends
+
+ifdef ?HX_DDRAW_ACCEL
+HX_DD_SURFACE_INFO struct
+lpSurface		dd ?	;+0
+lPitch			dd ?	;+4
+dwWidth			dd ?	;+8
+dwHeight		dd ?	;+12
+dwBpp			dd ?	;+16
+dwRBitMask		dd ?	;+20
+dwGBitMask		dd ?	;+24
+dwBBitMask		dd ?	;+28
+dwCaps			dd ?	;+32
+dwSrcCkLow		dd ?	;+36
+dwSrcCkHigh		dd ?	;+40
+dwDstCkLow		dd ?	;+44
+dwDstCkHigh		dd ?	;+48
+dwCkFlags		dd ?	;+52
+HX_DD_SURFACE_INFO ends
+
+HX_DD_BLT_PARAMS struct
+pDst			dd ?	;+0
+pSrc			dd ?	;+4
+pDstRect		dd ?	;+8
+pSrcRect		dd ?	;+12
+dwFlags			dd ?	;+16
+dwFillColor		dd ?	;+20
+dwOvrSrcCkLow	dd ?	;+24
+dwOvrSrcCkHigh	dd ?	;+28
+dwOvrDstCkLow	dd ?	;+32
+dwOvrDstCkHigh	dd ?	;+36
+pClipRects		dd ?	;+40
+dwClipCount		dd ?	;+44
+HX_DD_BLT_PARAMS ends
+endif
 
 ;--- dwFlags values
 
@@ -560,6 +598,140 @@ endif
 		@MakeStub Blt, 3, DDSF.vft3
 		@MakeStub Blt, 2, DDSF.vft2
 
+ifdef ?HX_DDRAW_ACCEL
+
+FillSurfInfo proc uses eax ecx esi edi pDDSF:dword, pInfo:dword
+		mov esi, pDDSF
+		mov edi, pInfo
+		mov eax, [esi].DDSF.lpSurface
+		mov [edi].HX_DD_SURFACE_INFO.lpSurface, eax
+		mov eax, [esi].DDSF.lPitch
+		mov [edi].HX_DD_SURFACE_INFO.lPitch, eax
+		mov eax, [esi].DDSF.dwWidth
+		mov [edi].HX_DD_SURFACE_INFO.dwWidth, eax
+		mov eax, [esi].DDSF.dwHeight
+		mov [edi].HX_DD_SURFACE_INFO.dwHeight, eax
+		mov eax, [esi].DDSF.ddpfPixelFormat.dwRGBBitCount
+		mov [edi].HX_DD_SURFACE_INFO.dwBpp, eax
+		mov eax, [esi].DDSF.ddpfPixelFormat.dwRBitMask
+		mov [edi].HX_DD_SURFACE_INFO.dwRBitMask, eax
+		mov eax, [esi].DDSF.ddpfPixelFormat.dwGBitMask
+		mov [edi].HX_DD_SURFACE_INFO.dwGBitMask, eax
+		mov eax, [esi].DDSF.ddpfPixelFormat.dwBBitMask
+		mov [edi].HX_DD_SURFACE_INFO.dwBBitMask, eax
+		mov eax, [esi].DDSF.ddsCaps.dwCaps
+		mov [edi].HX_DD_SURFACE_INFO.dwCaps, eax
+		mov eax, [esi].DDSF.ddColorKey.dwColorSpaceLowValue
+		mov [edi].HX_DD_SURFACE_INFO.dwSrcCkLow, eax
+		mov eax, [esi].DDSF.ddColorKey.dwColorSpaceHighValue
+		mov [edi].HX_DD_SURFACE_INFO.dwSrcCkHigh, eax
+		mov eax, [esi].DDSF.ddDestColorKey.dwColorSpaceLowValue
+		mov [edi].HX_DD_SURFACE_INFO.dwDstCkLow, eax
+		mov eax, [esi].DDSF.ddDestColorKey.dwColorSpaceHighValue
+		mov [edi].HX_DD_SURFACE_INFO.dwDstCkHigh, eax
+		mov eax, [esi].DDSF.dwColorKeyFlags
+		mov [edi].HX_DD_SURFACE_INFO.dwCkFlags, eax
+		ret
+		align 4
+FillSurfInfo endp
+
+BltInternal proc uses ebx esi edi pThis:dword, lpDestRect:ptr RECT,
+			lpDDSrcSurface:LPDIRECTDRAWSURFACE, lpSrcRect:ptr RECT,
+			dwFlags:DWORD, lpDDBltFx:ptr DDBLTFX, bUseClipper:dword
+
+local	dstInfo:HX_DD_SURFACE_INFO
+local	srcInfo:HX_DD_SURFACE_INFO
+local	bltParams:HX_DD_BLT_PARAMS
+local	pClipRects:dword
+local	dwClipCount:dword
+local	dwOnScreen:dword
+
+		mov ebx, pThis
+		invoke FillSurfInfo, ebx, addr dstInfo
+		lea eax, dstInfo
+		mov bltParams.pDst, eax
+		mov eax, [ebx].DDSF.ddsCaps.dwCaps
+		mov dwOnScreen, eax
+
+		mov bltParams.pSrc, 0
+		mov eax, lpDestRect
+		mov bltParams.pDstRect, eax
+		mov eax, lpSrcRect
+		mov bltParams.pSrcRect, eax
+		mov eax, dwFlags
+		mov bltParams.dwFlags, eax
+		mov bltParams.dwFillColor, 0
+		mov bltParams.dwOvrSrcCkLow, 0
+		mov bltParams.dwOvrSrcCkHigh, 0
+		mov bltParams.dwOvrDstCkLow, 0
+		mov bltParams.dwOvrDstCkHigh, 0
+		mov bltParams.pClipRects, 0
+		mov bltParams.dwClipCount, 0
+
+		mov ecx, lpDDBltFx
+		.if (ecx)
+			mov eax, [ecx].DDBLTFX.dwFillColor
+			mov bltParams.dwFillColor, eax
+			mov eax, [ecx].DDBLTFX.ddckSrcColorkey.dwColorSpaceLowValue
+			mov bltParams.dwOvrSrcCkLow, eax
+			mov eax, [ecx].DDBLTFX.ddckSrcColorkey.dwColorSpaceHighValue
+			mov bltParams.dwOvrSrcCkHigh, eax
+			mov eax, [ecx].DDBLTFX.ddckDestColorkey.dwColorSpaceLowValue
+			mov bltParams.dwOvrDstCkLow, eax
+			mov eax, [ecx].DDBLTFX.ddckDestColorkey.dwColorSpaceHighValue
+			mov bltParams.dwOvrDstCkHigh, eax
+		.endif
+
+		test dwFlags, DDBLT_COLORFILL
+		.if (ZERO?)
+			mov esi, lpDDSrcSurface
+			.if (!esi)
+				mov eax, DDERR_INVALIDPARAMS
+				jmp exit
+			.endif
+			mov eax, [esi].DDSF.ddsCaps.dwCaps
+			or dwOnScreen, eax
+			invoke FillSurfInfo, esi, addr srcInfo
+			lea eax, srcInfo
+			mov bltParams.pSrc, eax
+		.endif
+
+		.if (bUseClipper && [ebx].DDSF.lpClipper)
+			mov pClipRects, 0
+			mov dwClipCount, 0
+			invoke DDClipper_GetRects, [ebx].DDSF.lpClipper, addr pClipRects, addr dwClipCount
+			mov eax, pClipRects
+			mov bltParams.pClipRects, eax
+			mov eax, dwClipCount
+			mov bltParams.dwClipCount, eax
+		.endif
+
+		.if (dwOnScreen & DDSCAPS_PRIMARYSURFACE)
+			invoke HideMouse
+		.endif
+		invoke hx_ddraw_blt_exec, addr bltParams
+		push eax
+		.if (dwOnScreen & DDSCAPS_PRIMARYSURFACE)
+			invoke ShowMouse
+		.endif
+		pop eax
+exit:
+		ret
+		align 4
+BltInternal endp
+
+Blt 	proc pThis:dword, lpDestRect:ptr RECT,
+			lpDDSrcSurface:LPDIRECTDRAWSURFACE, lpSrcRect:ptr RECT,
+			dwFlags:DWORD, lpDDBltFx:ptr DDBLTFX
+
+		invoke BltInternal, pThis, lpDestRect, lpDDSrcSurface, lpSrcRect, dwFlags, lpDDBltFx, 1
+		@strace	<"DirectDrawSurface::Blt(", pThis, ", ", lpDestRect, ", ", lpDDSrcSurface, ", ", lpSrcRect, ", ", dwFlags, ", ", lpDDBltFx, ")=", eax>
+		ret
+		align 4
+Blt 	endp
+
+else
+
 Blt 	proc uses ebx esi edi pThis:dword,lpDestRect:ptr RECT,
 			lpDDSrcSurface:LPDIRECTDRAWSURFACE, lpSrcRect:ptr RECT,
 			dwFlags:DWORD, lpDDBltFx:ptr DDBLTFX
@@ -919,6 +1091,7 @@ bltprocs label dword
 
 
 Blt 	endp
+endif
 
 		@MakeStub BltBatch, 3, DDSF.vft3
 		@MakeStub BltBatch, 2, DDSF.vft2
@@ -933,28 +1106,51 @@ BltBatch endp
 		@MakeStub BltFast, 3, DDSF.vft3
 		@MakeStub BltFast, 2, DDSF.vft2
 
-BltFast proc pThis:dword, dwX:DWORD, dwY:DWORD, lpDDSrcSurface:LPDIRECTDRAWSURFACE,
+BltFast proc uses ebx esi pThis:dword, dwX:DWORD, dwY:DWORD, lpDDSrcSurface:LPDIRECTDRAWSURFACE,
 			lpSrcRect:ptr RECT, dwTrans:DWORD
 
 local	rcDst:RECT
+local	dwBltFlags:DWORD
 
-		mov ecx, dwX
-		mov edx, dwY
-		mov eax, ecx
-		or	eax, edx
-		jz simple
-		mov rcDst.left, ecx
-		mov rcDst.top, edx
-		mov eax, pThis
-		mov ecx, [eax].DDSF.dwWidth 
-		mov edx, [eax].DDSF.dwHeight
-		sub ecx, dwX
-		sub edx, dwY
-		mov rcDst.right, ecx
+		mov esi, lpDDSrcSurface
+		.if (!esi)
+			mov eax, DDERR_INVALIDPARAMS
+			jmp exit
+		.endif
+		mov ecx, lpSrcRect
+		.if (ecx)
+			mov eax, [ecx].RECT.right
+			sub eax, [ecx].RECT.left
+			mov edx, [ecx].RECT.bottom
+			sub edx, [ecx].RECT.top
+		.else
+			mov eax, [esi].DDSF.dwWidth
+			mov edx, [esi].DDSF.dwHeight
+		.endif
+		mov ebx, dwX
+		mov rcDst.left, ebx
+		add eax, ebx
+		mov rcDst.right, eax
+		mov ebx, dwY
+		mov rcDst.top, ebx
+		add edx, ebx
 		mov rcDst.bottom, edx
-		lea edx, rcDst
-simple:
-		invoke Blt, pThis, edx, lpDDSrcSurface, lpSrcRect, 0, 0
+
+		xor eax, eax
+		test dwTrans, DDBLTFAST_SRCCOLORKEY
+		jz @F
+		or eax, DDBLT_KEYSRC
+@@:
+		test dwTrans, DDBLTFAST_DESTCOLORKEY
+		jz @F
+		or eax, DDBLT_KEYDEST
+@@:
+		mov dwBltFlags, eax
+ifdef ?HX_DDRAW_ACCEL
+		invoke BltInternal, pThis, addr rcDst, lpDDSrcSurface, lpSrcRect, dwBltFlags, 0, 0
+else
+		invoke Blt, pThis, addr rcDst, lpDDSrcSurface, lpSrcRect, dwBltFlags, 0
+endif
 exit:
 		@strace	<"DirectDrawSurface::BltFast(", pThis, ", ", dwX, ", ", dwY, ", ", lpDDSrcSurface, ", ", lpSrcRect, ", ", dwTrans, ")=", eax>
 		ret
@@ -1106,8 +1302,19 @@ else
 endif
 		mov eax, [ebx].DDSF.lpSurface
 		sub eax, [ebx].DDSF.lpVidStart
+ifdef ?HX_DDRAW_ACCEL
+		mov ecx, dwFlags
+		or ecx, DDFLIP_NOVSYNC
+		invoke SetVesaDisplayStart, eax, [ebx].DDSF.lPitch, ecx
+		or byte ptr [ebx].DDSF.dwFlags, FDDSF_FLIPSCHED
+		test dwFlags, DDFLIP_NOVSYNC
+		.if (ZERO?)
+			invoke vf([ebx].DDSF.lpDD, IDirectDraw, WaitForVerticalBlank), DDWAITVB_BLOCKBEGIN, 0
+		.endif
+else
 		invoke SetVesaDisplayStart, eax, [ebx].DDSF.lPitch, dwFlags
 		or byte ptr [ebx].DDSF.dwFlags, FDDSF_FLIPSCHED
+endif
 		mov eax, DD_OK
 exit:
 		@strace	<"DirectDrawSurface::Flip(", pThis, ", ", lpDDSurface, ", ", dwFlags, ")=", eax>
@@ -1152,7 +1359,11 @@ GetAttachedSurface endp
 		@MakeStub GetBltStatus, 2, DDSF.vft2
 
 GetBltStatus proc pThis:dword, dwFlags:DWORD
+ifdef ?HX_DDRAW_ACCEL
+		mov eax, DD_OK
+else
 		mov eax, DDERR_NOBLTHW
+endif
 		@strace	<"DirectDrawSurface::GetBltStatus(", pThis, ")=", eax>
 		ret
 		align 4
@@ -1197,10 +1408,25 @@ GetClipper endp
 GetColorKey proc pThis:dword, dwFlags:DWORD, lpDDColorKey:ptr DDCOLORKEY
 		mov ecx, pThis
 		mov edx, lpDDColorKey
+ifdef ?HX_DDRAW_ACCEL
+		test dwFlags, DDCKEY_DESTBLT
+		.if (!ZERO?)
+			mov eax, [ecx].DDSF.ddDestColorKey.dwColorSpaceLowValue
+			mov [edx].DDCOLORKEY.dwColorSpaceLowValue, eax
+			mov eax, [ecx].DDSF.ddDestColorKey.dwColorSpaceHighValue
+			mov [edx].DDCOLORKEY.dwColorSpaceHighValue, eax
+		.else
+			mov eax, [ecx].DDSF.ddColorKey.dwColorSpaceLowValue
+			mov [edx].DDCOLORKEY.dwColorSpaceLowValue, eax
+			mov eax, [ecx].DDSF.ddColorKey.dwColorSpaceHighValue
+			mov [edx].DDCOLORKEY.dwColorSpaceHighValue, eax
+		.endif
+else
 		mov eax, [ecx].DDSF.ddColorKey.dwColorSpaceLowValue
 		mov [edx].DDCOLORKEY.dwColorSpaceLowValue, eax
 		mov eax, [ecx].DDSF.ddColorKey.dwColorSpaceHighValue
 		mov [edx].DDCOLORKEY.dwColorSpaceHighValue, eax
+endif
 		mov eax, DD_OK
 		@strace	<"DirectDrawSurface::GetColorKey(", pThis, ", ", dwFlags, ", ", lpDDColorKey, ")=", eax>
 		ret
@@ -1488,7 +1714,11 @@ ReleaseDC_ endp
 		@MakeStub Restore, 2, DDSF.vft2
 
 Restore proc pThis:dword
+ifdef ?HX_DDRAW_ACCEL
+		mov eax, DD_OK
+else
 		mov eax, DDERR_UNSUPPORTED
+endif
 		@strace	<"DirectDrawSurface::Restore(", pThis, ")=", eax>
 		ret
 		align 4
@@ -1527,10 +1757,31 @@ SetClipper endp
 SetColorKey proc pThis:dword, dwFlags:DWORD, lpDDColorKey:ptr DDCOLORKEY
 		mov ecx, pThis
 		mov edx, lpDDColorKey
+ifdef ?HX_DDRAW_ACCEL
+		.if (!edx)
+			mov eax, dwFlags
+			and eax, DDCKEY_SRCBLT or DDCKEY_DESTBLT
+			not eax
+			and [ecx].DDSF.dwColorKeyFlags, eax
+		.elseif (dwFlags & DDCKEY_DESTBLT)
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceLowValue
+			mov [ecx].DDSF.ddDestColorKey.dwColorSpaceLowValue, eax
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceHighValue
+			mov [ecx].DDSF.ddDestColorKey.dwColorSpaceHighValue, eax
+			or [ecx].DDSF.dwColorKeyFlags, DDCKEY_DESTBLT
+		.else
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceLowValue
+			mov [ecx].DDSF.ddColorKey.dwColorSpaceLowValue, eax
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceHighValue
+			mov [ecx].DDSF.ddColorKey.dwColorSpaceHighValue, eax
+			or [ecx].DDSF.dwColorKeyFlags, DDCKEY_SRCBLT
+		.endif
+else
 		mov eax, [edx].DDCOLORKEY.dwColorSpaceLowValue
 		mov [ecx].DDSF.ddColorKey.dwColorSpaceLowValue, eax
 		mov eax, [edx].DDCOLORKEY.dwColorSpaceHighValue
 		mov [ecx].DDSF.ddColorKey.dwColorSpaceHighValue, eax
+endif
 		mov eax, DD_OK
 		@strace	<"DirectDrawSurface::SetColorKey(", pThis, ", ", lpDDColorKey, ")=", eax>
 		ret
@@ -2076,6 +2327,22 @@ endif
 		mov [ebx].DDSF.lpSurface, eax
 		invoke GetVideoMemoryStart, [ebx].DDSF.lpDD
 		mov [ebx].DDSF.lpVidStart, eax
+ifdef ?HX_DDRAW_ACCEL
+		.if ([esi].DDSURFACEDESC.dwFlags & DDSD_CKSRCBLT)
+			mov eax, [esi].DDSURFACEDESC.ddckCKSrcBlt.dwColorSpaceLowValue
+			mov [ebx].DDSF.ddColorKey.dwColorSpaceLowValue, eax
+			mov eax, [esi].DDSURFACEDESC.ddckCKSrcBlt.dwColorSpaceHighValue
+			mov [ebx].DDSF.ddColorKey.dwColorSpaceHighValue, eax
+			or [ebx].DDSF.dwColorKeyFlags, DDCKEY_SRCBLT
+		.endif
+		.if ([esi].DDSURFACEDESC.dwFlags & DDSD_CKDESTBLT)
+			mov eax, [esi].DDSURFACEDESC.ddckCKDestBlt.dwColorSpaceLowValue
+			mov [ebx].DDSF.ddDestColorKey.dwColorSpaceLowValue, eax
+			mov eax, [esi].DDSURFACEDESC.ddckCKDestBlt.dwColorSpaceHighValue
+			mov [ebx].DDSF.ddDestColorKey.dwColorSpaceHighValue, eax
+			or [ebx].DDSF.dwColorKeyFlags, DDCKEY_DESTBLT
+		.endif
+endif
 
 
 		.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_COMPLEX)

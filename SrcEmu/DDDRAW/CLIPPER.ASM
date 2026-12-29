@@ -11,6 +11,7 @@ endif
         option proc:private
 
         include winbase.inc
+        include wingdi.inc
         include ddraw.inc
         include vesa32.inc
         include dddraw.inc
@@ -37,6 +38,8 @@ DDCLIPPER struct
 vft      	dd ?
 dwCnt    	dd ?
 hwnd		dd ?
+pClipRects	dd ?
+dwClipCount	dd ?
 DDCLIPPER ends
 
 		.CONST
@@ -86,12 +89,15 @@ AddRef proc pThis:dword
         align 4
 AddRef endp
 
-Release proc pThis:dword
-		mov ecx, pThis
-        mov eax, [ecx].DDCLIPPER.dwCnt
-        dec [ecx].DDCLIPPER.dwCnt
+Release proc uses ebx pThis:dword
+		mov ebx, pThis
+        mov eax, [ebx].DDCLIPPER.dwCnt
+        dec [ebx].DDCLIPPER.dwCnt
         .if (ZERO?)
-        	invoke LocalFree, ecx
+			.if ([ebx].DDCLIPPER.pClipRects)
+				invoke LocalFree, [ebx].DDCLIPPER.pClipRects
+			.endif
+        	invoke LocalFree, ebx
             xor eax, eax
         .endif
 		@strace	<"DirectDrawClipper::Release(", pThis, ")=", eax>
@@ -99,8 +105,124 @@ Release proc pThis:dword
         align 4
 Release endp
 
-GetClipList proc pThis:dword, pRect:ptr RECT, pRgn:ptr RGNDATA, pdw:ptr DWORD
-		mov eax, DDERR_UNSUPPORTED
+GetClipList proc uses ebx esi edi pThis:dword, pRect:ptr RECT, pRgn:ptr RGNDATA, pdw:ptr DWORD
+local	dwOutCount:dword
+local	dwReq:dword
+local	rcBnd:RECT
+
+		mov ebx, pThis
+		mov ecx, pdw
+		.if (!ecx)
+			mov eax, DDERR_INVALIDPARAMS
+			jmp exit
+		.endif
+		mov eax, [ebx].DDCLIPPER.dwClipCount
+		.if (!eax || ![ebx].DDCLIPPER.pClipRects)
+			mov eax, DDERR_NOCLIPLIST
+			jmp exit
+		.endif
+		mov edx, eax
+		shl edx, 4
+		add edx, sizeof RGNDATAHEADER
+		mov dwReq, edx
+		mov edi, pRgn
+		.if (!edi)
+			mov [ecx], edx
+			mov eax, DD_OK
+			jmp exit
+		.endif
+		.if (dword ptr [ecx] < edx)
+			mov [ecx], edx
+			mov eax, DDERR_REGIONTOOSMALL
+			jmp exit
+		.endif
+		mov esi, [ebx].DDCLIPPER.pClipRects
+		mov ecx, [ebx].DDCLIPPER.dwClipCount
+		add edi, sizeof RGNDATAHEADER
+		mov dwOutCount, 0
+		mov rcBnd.left, 7FFFFFFFh
+		mov rcBnd.top, 7FFFFFFFh
+		mov rcBnd.right, 80000000h
+		mov rcBnd.bottom, 80000000h
+		.while (ecx)
+			push ecx
+			mov eax, [esi].RECT.left
+			mov edx, [esi].RECT.top
+			mov ecx, [esi].RECT.right
+			push [esi].RECT.bottom
+			.if (pRect)
+				push esi
+				mov esi, pRect
+				.if (sdword ptr eax < [esi].RECT.left)
+					mov eax, [esi].RECT.left
+				.endif
+				.if (sdword ptr edx < [esi].RECT.top)
+					mov edx, [esi].RECT.top
+				.endif
+				.if (sdword ptr ecx > [esi].RECT.right)
+					mov ecx, [esi].RECT.right
+				.endif
+				pop esi
+			.endif
+			pop ebx
+			.if (pRect)
+				push esi
+				mov esi, pRect
+				.if (sdword ptr ebx > [esi].RECT.bottom)
+					mov ebx, [esi].RECT.bottom
+				.endif
+				pop esi
+			.endif
+			.if ((sdword ptr eax < ecx) && (sdword ptr edx < ebx))
+				mov [edi].RECT.left, eax
+				mov [edi].RECT.top, edx
+				mov [edi].RECT.right, ecx
+				mov [edi].RECT.bottom, ebx
+				add edi, sizeof RECT
+				inc dwOutCount
+				.if (sdword ptr eax < rcBnd.left)
+					mov rcBnd.left, eax
+				.endif
+				.if (sdword ptr edx < rcBnd.top)
+					mov rcBnd.top, edx
+				.endif
+				.if (sdword ptr ecx > rcBnd.right)
+					mov rcBnd.right, ecx
+				.endif
+				.if (sdword ptr ebx > rcBnd.bottom)
+					mov rcBnd.bottom, ebx
+				.endif
+			.endif
+			add esi, sizeof RECT
+			pop ecx
+			dec ecx
+		.endw
+		.if (!dwOutCount)
+			mov rcBnd.left, 0
+			mov rcBnd.top, 0
+			mov rcBnd.right, 0
+			mov rcBnd.bottom, 0
+		.endif
+		mov edi, pRgn
+		mov [edi].RGNDATAHEADER.dwSize, sizeof RGNDATAHEADER
+		mov [edi].RGNDATAHEADER.iType, 1
+		mov eax, dwOutCount
+		mov [edi].RGNDATAHEADER.nCount, eax
+		shl eax, 4
+		mov [edi].RGNDATAHEADER.nRgnSize, eax
+		mov edx, rcBnd.left
+		mov [edi].RGNDATAHEADER.rcBound.left, edx
+		mov edx, rcBnd.top
+		mov [edi].RGNDATAHEADER.rcBound.top, edx
+		mov edx, rcBnd.right
+		mov [edi].RGNDATAHEADER.rcBound.right, edx
+		mov edx, rcBnd.bottom
+		mov [edi].RGNDATAHEADER.rcBound.bottom, edx
+		add eax, sizeof RGNDATAHEADER
+		mov ecx, pdw
+		mov [ecx], eax
+		mov eax, DD_OK
+exit:
 		@strace	<"DirectDrawClipper::GetClipList(", pThis, ")=", eax>
         ret
         align 4
@@ -118,25 +240,96 @@ GetHWnd proc pThis:dword, phwnd:ptr HWND
 GetHWnd endp
 
 Initialize proc pThis:dword, lpDD:LPDIRECTDRAW, dw1:DWORD
-		mov eax, DDERR_UNSUPPORTED
+		mov eax, DD_OK
 		@strace	<"DirectDrawClipper::Initialize(", pThis, ")=", eax>
         ret
         align 4
 Initialize endp
 
 IsClipListChanged proc pThis:dword, pBool:ptr BOOL
-		mov eax, DDERR_UNSUPPORTED
+		mov ecx, pBool
+		.if (ecx)
+			mov dword ptr [ecx], 0
+		.endif
+		mov eax, DD_OK
 		@strace	<"DirectDrawClipper::IsClipListChanged(", pThis, ")=", eax>
         ret
         align 4
 IsClipListChanged endp
 
-SetClipList proc pThis:dword, lpRgnData:ptr RGNDATA, dw1:DWORD
-		mov eax, DDERR_UNSUPPORTED
+SetClipList proc uses ebx esi edi pThis:dword, lpRgnData:ptr RGNDATA, dw1:DWORD
+		mov ebx, pThis
+		xor ecx, ecx
+		xchg ecx, [ebx].DDCLIPPER.pClipRects
+		mov [ebx].DDCLIPPER.dwClipCount, 0
+		.if (ecx)
+			invoke LocalFree, ecx
+		.endif
+		mov esi, lpRgnData
+		.if (!esi)
+			mov eax, DD_OK
+			jmp exit
+		.endif
+		.if (([esi].RGNDATAHEADER.dwSize != sizeof RGNDATAHEADER) || ([esi].RGNDATAHEADER.iType != 1))
+			mov eax, DDERR_INVALIDCLIPLIST
+			jmp exit
+		.endif
+		mov ecx, [esi].RGNDATAHEADER.nCount
+		.if (!ecx)
+			mov eax, DD_OK
+			jmp exit
+		.endif
+		mov eax, ecx
+		shl eax, 4
+		push ecx
+		push eax
+		invoke LocalAlloc, LMEM_FIXED, eax
+		pop edx
+		pop ecx
+		.if (!eax)
+			mov eax, DDERR_OUTOFMEMORY
+			jmp exit
+		.endif
+		mov [ebx].DDCLIPPER.pClipRects, eax
+		mov [ebx].DDCLIPPER.dwClipCount, ecx
+		mov edi, eax
+		add esi, sizeof RGNDATAHEADER
+		mov ecx, edx
+		shr ecx, 2
+		rep movsd
+		mov eax, DD_OK
+exit:
 		@strace	<"DirectDrawClipper::SetClipList(", pThis, ")=", eax>
         ret
         align 4
 SetClipList endp
+
+DDClipper_GetRects proc public pThis:dword, ppRects:ptr dword, pCount:ptr dword
+		mov ecx, pThis
+		.if (ecx)
+			mov edx, ppRects
+			.if (edx)
+				mov eax, [ecx].DDCLIPPER.pClipRects
+				mov [edx], eax
+			.endif
+			mov edx, pCount
+			.if (edx)
+				mov eax, [ecx].DDCLIPPER.dwClipCount
+				mov [edx], eax
+			.endif
+		.else
+			mov edx, ppRects
+			.if (edx)
+				mov dword ptr [edx], 0
+			.endif
+			mov edx, pCount
+			.if (edx)
+				mov dword ptr [edx], 0
+			.endif
+		.endif
+		ret
+		align 4
+DDClipper_GetRects endp
 
 SetHWnd proc pThis:dword, dwFlags:DWORD, hwnd:DWORD
 		mov ecx, pThis

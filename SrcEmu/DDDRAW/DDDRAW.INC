@@ -51,3 +51,10 @@ LPFNRELEASEDC  typedef ptr protoReleaseDC
 
 externdef g_lpfnGetDC		:LPFNGETDC
 externdef g_lpfnReleaseDC	:LPFNRELEASEDC
+
+ifdef ?HX_DDRAW_ACCEL
+hx_ddraw_blt_init      proto stdcall
+hx_ddraw_blt_exec      proto stdcall :ptr
+hx_ddraw_get_device_id proto stdcall :ptr, :dword
+DDClipper_GetRects     proto stdcall :dword, :ptr dword, :ptr dword
+endif

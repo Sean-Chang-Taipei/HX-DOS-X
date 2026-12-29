@@ -16,8 +16,8 @@ endif
 
 ?WAITINPM	equ 1	;std 1: 0=wait in VESA function
 ?CLI		equ 0	;std 0: disable interrupts before call
-?NOVESA30	equ 0	;std 0: 1=dont use VESA 3.0
-?NEVERCLI	equ 0	;std 0: 1=dont disable ints during vsync in PM
+?NOVESA30	equ 1	;std 1 in HX-DOS-X: avoid blocking VBE 3.0 INT 10h BL=02 double-vsync
+?NEVERCLI	equ 1	;std 1 in HX-DOS-X: never disable ints during vsync in PM
 ?FLIPSTATUS equ 1	;std 1: 1=support query flip status (VESA 3.0
 
 ;--- the dwFlags fields is a the same as dwFlags in IDirectDrawSurface::Flip
@@ -158,8 +158,14 @@ flipstatusint::
 		mov bx,0004		;get flip status
 		mov ax,4F07h
 		int 10h
+		cmp ax,004Fh
+		jnz flipstatus_unsupp
 		movzx eax,cx
 		pop ebx
+		ret
+flipstatus_unsupp:
+		pop ebx
+		mov eax,1
 		ret
   if 0
 flipstatusdirect::

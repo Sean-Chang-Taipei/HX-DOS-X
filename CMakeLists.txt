@@ -12,6 +12,7 @@ option(HX_ENABLE_FXSR "Enable 16-byte aligned FXSAVE/FXRSTOR thread context swit
 option(HX_ENABLE_SSE_MEMOPS "Use C Katmai SSE1 RtlMoveMemory/RtlFillMemory/RtlZeroMemory in DKRNL32" ON)
 option(HX_ENABLE_GUS_HAL "Use C Unified GUS MAX / GF1 / SB16 Audio HAL in SB16.DLL (Milestone 2A)" ON)
 option(HX_ENABLE_DSOUND_MIXER "Use C Katmai SSE1 multi-voice software mixer in DSOUND.DLL (Milestone 2C)" ON)
+option(HX_ENABLE_DDRAW_ACCEL "Use C Katmai SSE1 DirectDraw blitter & fixes in DDDRAW.DLL (Milestone 3A)" ON)
 
 # ============================================================
 # 1. Toolchain detection and configuration
@@ -80,6 +81,7 @@ message(STATUS "  FXSR Context (M1.5): ${HX_ENABLE_FXSR}")
 message(STATUS "  SSE1 Memops (M1.5): ${HX_ENABLE_SSE_MEMOPS}")
 message(STATUS "  GUS Audio HAL (M2A): ${HX_ENABLE_GUS_HAL}")
 message(STATUS "  DSOUND Mixer (M2C):  ${HX_ENABLE_DSOUND_MIXER}")
+message(STATUS "  DDRAW Blitter (M3A): ${HX_ENABLE_DDRAW_ACCEL}")
 message(STATUS "==============================================")
 
 # ============================================================

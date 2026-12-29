@@ -24,6 +24,10 @@ set(DDDRAW_AOPTS
     "-I${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
+if(HX_ENABLE_DDRAW_ACCEL)
+    list(APPEND DDDRAW_AOPTS -D?HX_DDRAW_ACCEL=1)
+endif()
+
 set(DDDRAW_OBJ_DIR "${CMAKE_CURRENT_BINARY_DIR}/obj")
 file(MAKE_DIRECTORY "${DDDRAW_OBJ_DIR}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}")
 
@@ -50,6 +54,24 @@ endforeach()
 add_custom_target(DDDRAW_OBJS ALL DEPENDS ${DDDRAW_OBJ_LIST})
 
 # =====================================================================
+# 3b. HX-DOS-X Milestone 3A Katmai SSE1 Blitter (C11, -mno-sse2)
+# =====================================================================
+set(DDDRAW_C_OBJS "")
+if(HX_ENABLE_DDRAW_ACCEL)
+    hx_add_c_objects(
+        OUT_OBJS DDDRAW_C_OBJS
+        SOURCES hx_ddraw_blt.c
+        DEPENDS
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/ddraw_blt.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/types.h"
+            "${CMAKE_SOURCE_DIR}/Include/hxdosx/x86_io.h"
+    )
+    add_custom_target(DDDRAW_C_TARGET ALL DEPENDS ${DDDRAW_C_OBJS})
+endif()
+
+set(DDDRAW_LINK_OBJS ${DDDRAW_OBJ_LIST} ${DDDRAW_C_OBJS})
+
+# =====================================================================
 # 4. Clang (-nostdlib) 鏈結 dddraw.dll 與 dddraw.lib（依賴 dkrnl32 + dgdi32 + vesa32）
 # =====================================================================
 set(DDDRAW_DLL_OUTPUT "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/dddraw.dll")
@@ -63,7 +85,7 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}"
 
-    COMMAND "${CLANG_COMPILER}" ${DDDRAW_OBJ_LIST}
+    COMMAND "${CLANG_COMPILER}" ${DDDRAW_LINK_OBJS}
             "${CMAKE_CURRENT_SOURCE_DIR}/DDDRAW.DEF"
             "${DKRNL32_LIB_INPUT}"
             "${DGDI32_LIB_INPUT}"
@@ -77,7 +99,7 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E env "${HX_PATCHPE_EXE}" "${DDDRAW_DLL_OUTPUT}"
 
     WORKING_DIRECTORY "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}"
-    DEPENDS ${DDDRAW_OBJ_LIST} "${CMAKE_CURRENT_SOURCE_DIR}/DDDRAW.DEF" "${DKRNL32_LIB_INPUT}" "${DGDI32_LIB_INPUT}" "${VESA32_LIB_INPUT}" "${CMAKE_CURRENT_LIST_FILE}"
+    DEPENDS ${DDDRAW_LINK_OBJS} "${CMAKE_CURRENT_SOURCE_DIR}/DDDRAW.DEF" "${DKRNL32_LIB_INPUT}" "${DGDI32_LIB_INPUT}" "${VESA32_LIB_INPUT}" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Linking DDDRAW into dddraw.dll + dddraw.lib and post-processing..."
 )
 

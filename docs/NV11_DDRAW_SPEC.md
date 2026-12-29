@@ -273,3 +273,22 @@ Captured from clean `D:\HXTEST\NVPROBE.TXT` (2,948 bytes, 0 SHA256 mismatches ac
 | **`CPU → VRAM`** | `47 MB/s` | `88 MB/s` | **1.87×** (`verify_mismatch=0`, `MTRR_WC_ESTIMATE=LOW/PARTIAL`) |
 | **`VRAM → SYS` read** | `6 MB/s` | — | Confirms Phase 3B NV11 HW `ImageBlit` potential (>100× vs CPU readback) |
 
+---
+
+## 8. Verified Real-Hardware Phase 3A Results (Pentium III 500MHz + GeForce2 MX + GUS)
+
+Captured from clean `D:\HXTEST\M3A_LOG.TXT` and real-hardware video `VID_20261229_202811.mp4` (`ExitCode=0`, clean text-mode restoration):
+- **Correctness**: `M3A_API=PASS`, `M3A_CRC_386=PASS`, `M3A_CRC_SSE1=PASS`, `M3A_VSYNC_AUDIO=PASS`, `M3A_TEST=PASS` (bit-exact `CRC32` across 8/16/32bpp, `BltFast`, `ColorFill`, ColorKey/Override/`DstColorKey`, multi-rect Clipper, nearest stretch, `16↔32bpp`, overlap scroll, and primary VRAM readback).
+- **A/B Throughput Benchmarks (`386` vs `Katmai SSE1`)**:
+  | Operation | 386 Baseline | Katmai SSE1 | Speedup |
+  | :--- | :---: | :---: | :---: |
+  | `SYS → VRAM 640×480×16` | `49 MB/s` | **`96 MB/s`** | **1.96×** |
+  | `SYS → VRAM 800×600×32` | `48 MB/s` | **`93 MB/s`** | **1.94×** |
+  | `FILL 800×600×32` | `50 MB/s` | **`100 MB/s`** | **2.00×** |
+  | `CKEY 64×64×16` | `3028 sprites/s` | `3027 sprites/s` | 1.00× |
+- **VSync + GUS Audio Concurrency Fix**:
+  - Root causes found on real hardware: (1) VBE 3.0 `AX=4F07h BL=02h` blocked inside Real Mode until VBlank #1 before `?WAITINPM` waited for VBlank #2 (`34,160 µs` / 29.3 Hz); (2) tight `0x3DA` polling starved `WINMM` → `DSOUND` Ring-3 threads (`~58,600 B/s`).
+  - Fix (`?NOVESA30 equ 1` in `Src/VESA32/SETDISP.ASM` + `SwitchToThread` inside `WaitForVerticalBlank` in `SrcEmu/DDDRAW/DDOBJECT.ASM` + `DDFLIP_NOVSYNC` deferral in `SURFACE.ASM`):
+    - **`AVG_FLIP_US`**: `34,160 µs` (29.3 Hz) → **`16,696 µs` (59.9 Hz, 0 dropped frames across 50 VBlanks)**
+    - **`AUDIO_BPS`**: `~58,600 B/s` (stuttering) → **`196,256 B/s`** (clean continuous 440 Hz tone verified in video, 0 dropouts)
+

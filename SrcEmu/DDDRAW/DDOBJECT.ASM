@@ -357,10 +357,13 @@ local	szTmp[32]:byte
 		.endif
 	.endif
 if ?USEXMM
-	.if (!g_bCpuId == 0)
+	.if (!g_bCpuId)
 		mov g_bCpuId, TRUE
 		call checkcpuid
 	.endif
+endif
+ifdef ?HX_DDRAW_ACCEL
+	invoke hx_ddraw_blt_init
 endif
 	.if (![ebx].DDOBJ.hUser32)
 		invoke EnableMouse
@@ -766,6 +769,11 @@ endif
 if ?OVERLAYEMU
 ?DDCAPSVALUE = ?DDCAPSVALUE or DDCAPS_OVERLAY
 endif
+ifdef ?HX_DDRAW_ACCEL
+?DDCAPSVALUE = ?DDCAPSVALUE or DDCAPS_BLT or DDCAPS_BLTCOLORFILL or DDCAPS_COLORKEY or DDCAPS_BLTSTRETCH or DDCAPS_CANCLIP or DDCAPS_CANBLTSYSMEM
+?DDCKEYCAPSVALUE = DDCKEYCAPS_SRCBLT or DDCKEYCAPS_DESTBLT
+?DDFXCAPSVALUE = DDFXCAPS_BLTSTRETCHX or DDFXCAPS_BLTSTRETCHY or DDFXCAPS_BLTSHRINKX or DDFXCAPS_BLTSHRINKY
+endif
 
 GetCaps proc uses ebx edi pThis:ptr DDOBJ, pDDDriverCaps:ptr DDCAPS_DX1, pDDHELCaps:ptr DDCAPS_DX1
 
@@ -789,6 +797,10 @@ GetCaps proc uses ebx edi pThis:ptr DDOBJ, pDDDriverCaps:ptr DDCAPS_DX1, pDDHELC
 		mov eax, ?DDCAPSVALUE
 		mov [ebx].DDCAPS_DX1.dwCaps, eax
 		or [ebx].DDCAPS_DX1.dwPalCaps, DDPCAPS_ALLOW256 or DDPCAPS_PRIMARYSURFACE
+ifdef ?HX_DDRAW_ACCEL
+		or [ebx].DDCAPS_DX1.dwCKeyCaps, ?DDCKEYCAPSVALUE
+		or [ebx].DDCAPS_DX1.dwFXCaps, ?DDFXCAPSVALUE
+endif
 if ?OVERLAYEMU
 		mov [ebx].DDCAPS_DX1.dwMaxVisibleOverlays, 1
 		mov [ebx].DDCAPS_DX1.dwAlignSizeSrc, 1
@@ -814,6 +826,12 @@ endif
 		mov ecx, [edx].DDOBJ.dwVideoFree
 		mov [ebx].DDCAPS_DX1.dwVidMemTotal, eax
 		mov [ebx].DDCAPS_DX1.dwVidMemFree, ecx
+ifdef ?HX_DDRAW_ACCEL
+		mov [ebx].DDCAPS_DX1.dwCaps, ?DDCAPSVALUE
+		or [ebx].DDCAPS_DX1.dwCKeyCaps, ?DDCKEYCAPSVALUE
+		or [ebx].DDCAPS_DX1.dwFXCaps, ?DDFXCAPSVALUE
+		or [ebx].DDCAPS_DX1.dwPalCaps, DDPCAPS_ALLOW256 or DDPCAPS_PRIMARYSURFACE
+endif
 	.endif
 	mov eax, DD_OK
 exit:
@@ -1107,11 +1125,39 @@ _SetDisplayMode2 endp
 
 WaitForVerticalBlank proc pThis:ptr DDOBJ, dwFlags:dword, hEvent:dword
 
-if 1
+ifdef ?HX_DDRAW_ACCEL
+	test dwFlags, DDWAITVB_BLOCKEND
+	jnz wait_end
+wait_not_vb:
+	mov dx, 3dah
+	in al, dx
+	test al, 8
+	jz wait_vb
+	invoke SwitchToThread
+	jmp wait_not_vb
+wait_vb:
+	mov dx, 3dah
+	in al, dx
+	test al, 8
+	jnz done_vb
+	invoke SwitchToThread
+	jmp wait_vb
+wait_end:
+	mov dx, 3dah
+	in al, dx
+	test al, 8
+	jz done_vb
+	invoke SwitchToThread
+	jmp wait_end
+done_vb:
+else
+if 0
 	pushfd
 	cli
 endif
 	mov dx, 3dah
+	test dwFlags, DDWAITVB_BLOCKEND
+	jnz wait_end
 @@:
 	in al, dx
 	test al,8
@@ -1120,12 +1166,20 @@ endif
 	in al, dx
 	test al,8
 	jz @B
-if 1
+	jmp done_vb
+wait_end:
+@@:
+	in al, dx
+	test al,8
+	jnz @B
+done_vb:
+if 0
 	pop eax
 	test ah,2
 	jz @F
 	sti
 @@:
+endif
 endif
 	mov eax, DD_OK
 	@strace <"DirectDraw::WaitForVerticalBlank(", pThis, ", ", dwFlags, ", ", hEvent, ")=", eax>
@@ -1175,7 +1229,11 @@ RestoreAllSurfaces:
 	sub dword ptr [esp+4], DDOBJ.vft2
 
 _RestoreAllSurfaces proc pThis:ptr DDOBJ
+ifdef ?HX_DDRAW_ACCEL
+	mov eax, DD_OK
+else
 	mov eax, DDERR_UNSUPPORTED
+endif
 	@strace <"DirectDraw4::RestoreAllSurfaces(", pThis, ")=", eax>
 	ret
 	align 4
@@ -1185,7 +1243,11 @@ TestCooperativeLevel:
 	sub dword ptr [esp+4], DDOBJ.vft2
 
 _TestCooperativeLevel proc pThis:ptr DDOBJ
+ifdef ?HX_DDRAW_ACCEL
+	mov eax, DD_OK
+else
 	mov eax, DDERR_UNSUPPORTED
+endif
 	@strace <"DirectDraw4::TestCooperativeLevel(", pThis, ")=", eax>
 	ret
 	align 4
@@ -1195,7 +1257,11 @@ GetDeviceIdentifier:
 	sub dword ptr [esp+4], DDOBJ.vft2
 
 _GetDeviceIdentifier proc pThis:ptr DDOBJ, lpDDID:LPDDDEVICEIDENTIFIER, dwFlags:DWORD
+ifdef ?HX_DDRAW_ACCEL
+	invoke hx_ddraw_get_device_id, lpDDID, dwFlags
+else
 	mov eax, DDERR_UNSUPPORTED
+endif
 	@strace <"DirectDraw4::GetDeviceIdentifier(", pThis, ", ", lpDDID, ", ", dwFlags, ")=", eax>
 	ret
 	align 4
