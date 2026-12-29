@@ -1,0 +1,188 @@
+# HX-DOS-X Milestone 3 Specification: GeForce2 MX (NV11) & `DDDRAW.DLL` / `VESA32.DLL`
+
+This document records the **Phase 3-0** upstream source audit, **MPEG-1/MPEG-2 media acceleration** findings, and verified **NVIDIA GeForce2 MX (NV11)** register/DMA specifications for **Milestone 3** of **HX-DOS-X**.
+
+All hardware register offsets and initialization sequences are verified directly against the MIT-licensed open-source reference driver in `C:\Coding\DOScode\refs\nvidia\xf86-video-nv\src\` (`nv_setup.c`, `nv_hw.c`, `nv_dma.h`, `nv_xaa.c`, `nv_video.c`, `nv_local.h`).
+
+---
+
+## 1. Target Hardware & Upstream HX Audit
+
+### 1.1 Target Hardware Profile
+| Component | Specification |
+| :--- | :--- |
+| **CPU** | Intel Pentium III 500MHz (Katmai — MMX + **SSE1 only, strictly NO SSE2**) |
+| **Memory** | 384MB SDRAM |
+| **GPU** | NVIDIA GeForce2 MX 64MB AGP (**NV11**, PCI Vendor `0x10DE`, Device IDs `0x0110` / `0x0111` / `0x0112` / `0x0113`) |
+| **Display Firmware** | VBE 3.0 Linear Framebuffer (LFB) |
+
+### 1.2 Upstream `SrcEmu/DDDRAW/` & `Src/VESA32/` Audit Findings
+
+1. **`BltFast()` geometry bug & ignored transparency (`SrcEmu/DDDRAW/SURFACE.ASM`)**:
+   - Computes `rcDst.right = dwWidth - dwX` and `rcDst.bottom = dwHeight - dwY` instead of `dwX + (srcRect.right - srcRect.left)` / `dwY + (srcRect.bottom - srcRect.top)` (actually passes width/height rather than right/bottom coordinates to `Blt()`).
+   - Completely ignores `dwTrans` (`DDBLTFAST_SRCCOLORKEY` / `DDBLTFAST_DESTCOLORKEY` / `DDBLTFAST_WAIT`).
+2. **`Blt()` missing core game operations (`SrcEmu/DDDRAW/SURFACE.ASM`)**:
+   - Ignores `DDBLT_KEYSRC`, `DDBLT_KEYSRCOVERRIDE`, and `DDBLT_KEYDEST`.
+   - Does not handle stretching (`dstRect != srcRect`) or pixel-format conversion.
+   - `xmmcopy` only uses MMX `movq`/`movntq` and only activates when `width == src_pitch == dst_pitch` (full-width contiguous blits). Partial rectangles and `DDBLT_COLORFILL` fall back to scalar `rep movsd` / `rep stosd`.
+3. **Offscreen VRAM surfaces blocked (`SrcEmu/DDDRAW/SURFACE.ASM`)**:
+   - `?NOVIDMEMSF equ 1` forces all non-primary, non-flip surfaces into system memory, preventing hardware VRAM→VRAM blits on the 64MB GeForce2 MX.
+4. **No overlay / FourCC support (`SrcEmu/DDDRAW/DDDRAW.INC`, `SURFACE.ASM`, `DDOBJECT.ASM`)**:
+   - `?OVERLAYEMU equ 0`; `UpdateOverlay`, `SetOverlayPosition`, `GetOverlayPosition`, and `GetFourCCCodes` return `DDERR_UNSUPPORTED` / `E_FAIL`.
+5. **CLI busy-wait VSync starves audio IRQs (`Src/VESA32/SETDISP.ASM`, `SrcEmu/DDDRAW/DDOBJECT.ASM`)**:
+   - Both `SetVesaDisplayStart()` (when `?WAITINPM=1`) and `WaitForVerticalBlank()` execute `CLI` / `@noints` while polling VGA port `0x3DA` bit 3 (`0x08`) for up to **16.6 ms** (a full 60 Hz frame).
+   - On real ISA hardware, blocking interrupts for 16.6 ms introduces severe jitter/starvation for Gravis UltraSound GF1 IRQ 5 and DMA servicing.
+6. **Pentium III MTRR Write-Combining (WC) impact**:
+   - Uncached (`UC`) CPU writes to AGP LFB typically plateau around **~25 MB/s**, whereas Write-Combining (`WC`) raises linear burst writes to **~450–600 MB/s** (~10–20× speedup).
+   - Phase 3A must include a read-only MTRR diagnostic check in `TEST_M3A.EXE` (without risking HDPMI32 instability) to verify whether the BIOS or DOS memory manager already maps BAR1 as `WC`.
+
+---
+
+## 2. GeForce2 MX (NV11) Media Acceleration (MPEG-1 / MPEG-2)
+
+| Capability | NV11 (GeForce2 MX) Support | Publicly Documented / DOS Usable? | Notes |
+| :--- | :--- | :--- | :--- |
+| **`PVIDEO` Hardware Overlay** | ✅ Yes (`BAR0 + 0x008000`) | ✅ Yes (`nv_video.c`) | Hardware YUV→RGB (BT.601/BT.709), bilinear scaling (up to ~8× downscale / arbitrary upscale), hardware colorkey, brightness/contrast/hue/saturation, tear-free double-buffered flip (`YUY2`, `UYVY`). |
+| **2D `STRETCH_BLIT` (`0x77`)** | ✅ Yes (via `PFIFO`) | ✅ Yes (`nv_dma.h`, `nv_video.c`) | Hardware bilinear-filtered YUV→RGB (`YUYV`/`UYVY`) and RGB stretch blit directly into any VRAM surface (`0xE300..0xE40C`). |
+| **HDVP Motion Compensation (MC)** | ⚠️ Partial (fixed-function assist) | ❌ No | Proprietary, undocumented microcode/DXVA-only interface; no public register spec in `xf86-video-nv` or `envytools`. |
+| **Hardware iDCT & VLC** | ❌ No | ❌ No | Dedicated `PMPEG` (full MPEG-2 MC + iDCT) debuted on **NV17 (GeForce4 MX VPE)**, not NV10/NV11. |
+
+### Practical Conclusion for HX-DOS-X Retro Game SDK
+- On a Pentium III 500MHz (MMX + SSE1), CPU software decoding of MPEG-1 and classic game FMV codecs (Smacker, Bink, Cinepak, MPEG-1) is fast; the primary bottleneck is **YUV→RGB conversion + fullscreen scaling + LFB upload**.
+- Offloading YUV→RGB and bilinear scaling to NV11 **`PVIDEO` Overlay** (with a fast SSE1/MMX `YV12`/`I420` → `YUY2` packer) or **`STRETCH_BLIT` (`0x77`)** eliminates that bottleneck and maps cleanly onto standard `IDirectDraw::GetFourCCCodes` + `IDirectDrawSurface::UpdateOverlay`.
+
+---
+
+## 3. NV11 Verified MMIO & 2D DMA Reference
+
+### 3.1 PCI Discovery & DPMI Mapping
+- Scan PCI configuration space (`0xCF8`/`0xCFC`) for Vendor `0x10DE` and Device IDs `0x0110`–`0x0113` (NV11 family; extendable to NV10 `0x0100`/`0x0101`/`0x0103` and NV15 `0x0150`–`0x0153`).
+- Map physical BARs to linear addresses via DPMI `INT 31h, AX=0800h`:
+  - **`BAR0`**: 16 MB (`0x01000000`) MMIO register aperture.
+  - **`BAR1`**: Linear VRAM framebuffer; detect usable VRAM size via:
+    ```c
+    ram_kb = (PFB[0x020C / 4] & 0xFFF00000u) >> 10; /* capped to 256*1024 KB */
+    ```
+
+### 3.2 BAR0 MMIO Region Map (`nv_setup.c`)
+| Offset (`BAR0 +`) | Subsystem | Purpose |
+| :--- | :--- | :--- |
+| `0x000000` | `PMC` | Master control & `PVIDEO` aliases in `xf86-video-nv` |
+| `0x002000` | `PFIFO` | Command FIFO control & DMA pusher setup |
+| `0x008000` | `PVIDEO` | Hardware YUV video overlay engine |
+| `0x009000` | `PTIMER` | GPU timer |
+| `0x0C0000` | `PVIO` | MMIO alias for VGA SEQ/GR/MISC I/O |
+| `0x100000` | `PFB` | Framebuffer config, RAM size (`0x020C`), tile regions (`0x0240..`) |
+| `0x101000` | `PEXTDEV` | Straps & crystal frequency (`bit 6`: 14318 vs 13500 kHz) |
+| `0x400000` | `PGRAPH` | 2D/3D graphics engine & idle status (`0x0700`) |
+| `0x600000` | `PCRTC0` | Display controller 0 (`0x0800` start address; `0x2800` = head 1) |
+| `0x601000` | `PCIO0` | MMIO alias for VGA CRTC/ATTR I/O |
+| `0x680000` | `PRAMDAC0` | RAMDAC & PLLs *(read-only/untouched under VBE coexistence)* |
+| `0x681000` | `PDIO0` | MMIO alias for VGA DAC I/O |
+| `0x710000` | `PRAMIN` | Instance memory (hash table & 2D context objects) |
+| `0x800000` | `FIFO` | Channel 0 PIO/DMA doorbell (`PUT = 0x0010`, `GET = 0x0011` DWORD indices) |
+
+### 3.3 `PRAMIN` 2D Context Hash & Object Table (`nv_hw.c`, `nv_xaa.c`)
+For `NV_ARCH_10` (includes NV11), `xf86-video-nv` initializes 8 object handles in `PRAMIN` (DWORD offsets):
+
+- **Hash Table (`PRAMIN[0x0000..0x000F]`)**:
+  - `0x80000010 -> 0x80011201` (Surfaces 2D, `PRAMIN[0x0804]`)
+  - `0x80000011 -> 0x80011202` (ROP, `PRAMIN[0x0808]`)
+  - `0x80000012 -> 0x80011203` (Pattern, `PRAMIN[0x080C]`)
+  - `0x80000013 -> 0x80011204` (Clip, `PRAMIN[0x0810]`)
+  - `0x80000014 -> 0x80011205` (Line, `PRAMIN[0x0814]`)
+  - `0x80000015 -> 0x80011206` (ImageBlit, `PRAMIN[0x0818]`)
+  - `0x80000016 -> 0x80011207` (GdiRect, `PRAMIN[0x081C]`)
+  - `0x80000017 -> 0x80011208` (ScaledImage, `PRAMIN[0x0820]`)
+- **Object Descriptors (`PRAMIN[0x0800..0x0827]`)**:
+  - `0x0800..0x0803`: DMA context (`0x00003000`, `FbMapSize - 1`, `0x00000002`, `0x00000002`)
+  - `0x0804..0x0807`: Class `0x62` (`NV10_CONTEXT_SURFACES_2D`): `0x01008062`, `0`, `0x12001200`, `0`
+  - `0x0808..0x080B`: Class `0x43` (`NV03_CONTEXT_ROP`): `0x01008043`, `0`, `0`, `0`
+  - `0x080C..0x080F`: Class `0x44` (`NV04_CONTEXT_PATTERN`): `0x01008044`, `0x00000002`, `0`, `0`
+  - `0x0810..0x0813`: Class `0x19` (`NV01_CONTEXT_CLIP_RECTANGLE`): `0x01008019`, `0`, `0`, `0`
+  - `0x0814..0x0817`: Class `0x5C` (`NV04_RENDER_SOLID_LINE`): `0x0100A05C`, `0`, `0`, `0`
+  - `0x0818..0x081B`: Class `0x9F` / `0x5F` (`NV12/NV04_IMAGE_BLIT`): `0x0100809F` (if VSync possible) else `0x0100805F`, `0`, `0x12001200`, `0`
+  - `0x081C..0x081F`: Class `0x4A` (`NV04_GDI_RECTANGLE_TEXT`): `0x0100804A`, `0x00000002`, `0`, `0`
+  - `0x0820..0x0823`: Class `0x77` (`NV04_SCALED_IMAGE_FROM_MEMORY`): `0x01018077`, `0`, `0x12001200`, `0`
+  - `0x0824..0x0827`: DMA pushbuffer ctx (`0x00003002`, `0x00007FFF`, `FbUsableSize | 0x2`, `0x00000002`)
+
+### 3.4 `PGRAPH` & `PFIFO` Init (`nv_hw.c`)
+- **`PGRAPH` (`NV_ARCH_10`)**:
+  - Reset: `PGRAPH[0x0080/4] = 0xFFFFFFFF; PGRAPH[0x0080/4] = 0;`
+  - Enable/clear IRQs: `[0x0140/4] = 0`, `[0x0100/4] = 0xFFFFFFFF`, `[0x0144/4] = 0x10010100`, `[0x0714/4] = 0xFFFFFFFF`, `[0x0720/4] = 1`, `[0x0710/4] = (old & 0x0007FF00) | 0x00020100`.
+  - Config: `[0x0084/4] = 0x00118700`, `[0x0088/4] = 0x24E00810`, `[0x008C/4] = 0x55DE0030`.
+  - Mirror 32 tile DWORDs from `PFB[0x0240/4 + i]` → `PGRAPH[0x0B00/4 + i]`.
+  - Surface limits: `[0x0640/4] = 0`, `[0x0644/4] = 0`, `[0x0684/4] = FbMapSize - 1`, `[0x0688/4] = FbMapSize - 1`.
+  - Clip/misc: `[0x0810/4] = 0`, `[0x0608/4] = 0xFFFFFFFF`, `[0x053C/4] = 0`, `[0x0540/4] = 0`, `[0x0544/4] = 0x7FFF`, `[0x0548/4] = 0x7FFF`.
+- **`PFIFO` (DWORD indices relative to `BAR0 + 0x002000`)**:
+  - Disable/reset: `[0x0140]=0`, `[0x0141]=1`, `[0x0480]=0`, `[0x0494]=0`, `[0x0481]=0x100`, `[0x0490]=0`, `[0x0491]=0`, `[0x048B]=0x1209`, `[0x0400]=0`, `[0x0414]=0`.
+  - Setup caches: `[0x0084]=0x03000100`, `[0x0085]=0x110`, `[0x0086]=0x112`, `[0x0143]=0xFFFF`, `[0x0496]=0xFFFF`, `[0x0050]=0`, `[0x0040]=0xFFFFFFFF`, `[0x0415]=1`, `[0x048C]=0`, `[0x04A0]=0`, `[0x0489]=0x000F0078`.
+  - Enable DMA pusher: `[0x0488]=1`, `[0x0480]=1`, `[0x0494]=1`, `[0x0495]=1`, `[0x0140]=1`.
+
+### 3.5 DMA Pushbuffer Protocol (`nv_xaa.c`, `nv_local.h`, `nv_dma.h`)
+- Reserve a **32 KB (`8192` DWORDs)** pushbuffer at the top of VRAM (`FbUsableSize = FbSize - 0x8000`).
+- Use `SKIPS = 8` NOOP DWORDs at the start of the pushbuffer to avoid the NV videoram jump/put race condition; wrap using jump opcode `0x20000000` (jump to `SKIPS`).
+- Bind subchannels `0..7` (`0x00040000..0x0004E000` → handles `0x80000010..0x80000017`).
+- Packet header: `((dword_count) << 18) | method_offset`.
+- Key 2D method offsets (`nv_dma.h`):
+  - **Surfaces 2D (subch 0)**: `0x0300` format (`1`=8bpp, `2`=15bpp, `4`=16bpp, `6`=24/32bpp), `0x0304` pitch (`src | (dst<<16)`), `0x0308` src offset, `0x030C` dst offset.
+  - **ROP (subch 1)**: `0x2300` (`0xCC` = SRCCOPY).
+  - **Solid Rect (subch 6)**: `0xC300` format, `0xC3FC` color, `0xC400 + i*8` (`(x<<16)|y`, `(w<<16)|h`).
+  - **Image Blit (subch 5)**: `0xA300` src `(y<<16)|x`, `0xA304` dst `(y<<16)|x`, `0xA308` size `(h<<16)|w`.
+  - **Scaled Image (subch 7)**: `0xE300` format (`4`=X8R8G8B8, `5`=YUYV, `6`=UYVY, `7`=RGB565), `0xE304` op (`3`=COPY), `0xE308..0xE31C` clip/dst/`du_dx`/`dv_dy` (12.20 fixed-point `(src<<20)/dst`), `0xE400..0xE40C` src size/pitch+filter/offset/src point.
+- **Kickoff (`WRITE_PUT`)**: `outb(0x3D0, 0)` → volatile read `FbStart[0]` → `FIFO[0x0010] = dmaPut << 2`.
+- **Progress (`READ_GET`)**: `FIFO[0x0011] >> 2`.
+- **Wait Idle (`NVSync`)**: wait `READ_GET == dmaPut`, then wait `PGRAPH[0x0700/4] == 0`.
+
+### 3.6 `PVIDEO` Overlay & `PCRTC` Flip Registers (`nv_video.c`, `nv_hw.c`)
+- **Stop overlay**: `PMC[0x8704/4] = 1`
+- **Overlay buffer registers** (`buffer = 0` or `1`, DWORD offset `+ buffer`):
+  - `0x8900/4 + b`: VRAM byte offset
+  - `0x8928/4 + b`: `(height << 16) | width`
+  - `0x8930/4 + b`: source point `((y1 << 4) & 0xFFFF0000) | (x1 >> 12)`
+  - `0x8938/4 + b`: `dsdx = (src_w << 20) / dst_w`
+  - `0x8940/4 + b`: `dtdy = (src_h << 20) / dst_h`
+  - `0x8948/4 + b`: destination `(dst_y1 << 16) | dst_x1`
+  - `0x8950/4 + b`: destination size `(dst_h << 16) | dst_w`
+  - `0x8958/4 + b`: `dstPitch | (1<<20 colorKey) | (id!=UYVY ? 1<<16 : 0) | (bt709 ? 1<<24 : 0)`
+  - `0x8910/4`, `0x8914/4`: `(brightness << 16) | contrast`
+  - `0x8918/4`, `0x891C/4`: `(satSine << 16) | (satCosine & 0xFFFF)`
+  - `0x8B00/4`: hardware colorkey
+  - Commit/flip: `PMC[0x8704/4] = 0; PMC[0x8700/4] = 1 << (buffer << 2);`
+- **Display Start Address Flip**: `PCRTC[0x0800/4] = byte_offset;`
+
+### 3.7 VBE Coexistence & Safe Teardown Contract
+- **VBE BIOS exclusively owns** mode setting, mode restoration, PLL clocks, and CRTC scanout timings.
+- The NV11 acceleration module **never** writes `PRAMDAC` PLL registers or CRTC timing registers.
+- On `RestoreDisplayMode` and `DLL_PROCESS_DETACH`:
+  1. Call `NVSync()` to drain all pending `PFIFO`/`PGRAPH` work.
+  2. Disable `PVIDEO` (`PMC[0x8704/4] = 1`).
+  3. Unmap/release any driver state cleanly before VBE restores the DOS text mode.
+
+---
+
+## 4. Phased Milestone 3 Implementation & Verification Plan
+
+All new C modules compile via `hx_add_c_objects()` (`-m32 -march=pentium3 -msse -mno-sse2`, zero SSE2, zero CRT/`libgcc`) under CMake option `-DHX_ENABLE_DDRAW_ACCEL=ON/OFF` and runtime selector `HX_VIDEO=auto|nv11|vesa`.
+
+### Phase 3A — Katmai SSE1 Blitter, `BltFast` Fix & Non-Blocking VSync
+- Fix `BltFast()` rectangle math and `dwTrans` color-key forwarding in `SrcEmu/DDDRAW/SURFACE.ASM`.
+- Remove `CLI` busy-wait during VSync polling in `Src/VESA32/SETDISP.ASM` and `SrcEmu/DDDRAW/DDOBJECT.ASM` so GUS GF1 IRQ 5 is never starved.
+- Add `SrcEmu/DDDRAW/hx_ddraw_blt.c`: SSE1 (`prefetchnta` + `movntps` + `sfence`) + `HX_NO_SSE` 386 fallback handling:
+  - Contiguous & strided rect copy (`BltFast`, `Blt`)
+  - `DDBLT_COLORFILL` (8/16/24/32bpp)
+  - `DDBLT_KEYSRC` / `DDBLT_KEYSRCOVERRIDE` transparent sprite blitting
+  - Nearest/linear stretch & 16↔32bpp conversion
+- **Verification**: QEMU (`-vga std`) smoke test + real Pentium III benchmark `TEST_M3A.EXE` (including read-only MTRR Write-Combining status report).
+
+### Phase 3B — NV11 PCI/MMIO Hardware 2D Acceleration
+- Add `SrcEmu/DDDRAW/hx_nv11_2d.c`:
+  - PCI detection (`10DE:0110..0113`), DPMI `0800h` BAR0/BAR1 mapping, `PRAMIN`/`PGRAPH`/`PFIFO` init.
+  - Enable VRAM offscreen plain surfaces (gated on active NV11 backend, preserving `?NOVIDMEMSF` safety on fallback).
+  - Hardware `GdiRect` solid fill (`0xC400`), VRAM→VRAM `ImageBlit` (`0xA300`), and `ScaledImage` (`0xE300`).
+  - `PCRTC[0x800/4]` page flip with VBlank sync; automatic fallback to Phase 3A when non-NV or in QEMU.
+- **Verification**: Real Pentium III `TEST_M3B.EXE` comparing CPU SSE1 vs NV11 HW blit/fill throughput, checking visual correctness and clean text-mode restoration.
+
+### Phase 3C — NV11 `PVIDEO` Hardware YUV Overlay
+- Add `PVIDEO` overlay support (`YUY2`, `UYVY`, plus SSE1/MMX `YV12`/`I420` → `YUY2` pack) wired to `IDirectDraw::GetFourCCCodes` and `IDirectDrawSurface::UpdateOverlay` / `SetOverlayPosition` / `GetOverlayPosition`.
+- **Verification**: Real Pentium III `TEST_M3C.EXE` displaying animated YUV test patterns / scaling with hardware colorkey & tear-free double buffering.

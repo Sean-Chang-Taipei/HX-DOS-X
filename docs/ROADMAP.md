@@ -55,9 +55,20 @@ Key architectural invariants:
 - Replace `SrcEmu/DKRNL32/FillMem.ASM` with [`SrcEmu/DKRNL32/hx_memops.c`](../SrcEmu/DKRNL32/hx_memops.c) (toggleable via `-DHX_ENABLE_SSE_MEMOPS=ON/OFF`), providing one-time runtime-dispatched tiered `RtlMoveMemory` / `RtlFillMemory` / `RtlZeroMemory`: `rep movsd`/`rep stosd` (<64B), cache-friendly `movups`/`movaps` (64B–16KB), and non-temporal `prefetchnta` + `movntps` + `sfence` (>=16KB).
 - Hot SSE1 functions are annotated with `HX_TARGET_SSE1` so the codebase remains merge-friendly with `HX-DOS-CMake` whether built with PIII-dedicated flags or a generic `-march=i486` baseline.
 
-### Milestone 2 — Gravis Ultrasound MAX Native `DSOUND.DLL` Backend *(Planned)*
-- Introduce C hardware-accelerated mixer / GF1 DRAM upload and DMA/IRQ playback backend in `SrcEmu/DSOUND/` targeting Gravis Ultrasound MAX (keeping `WINMM`/`SB16` fallback).
-- Use SSE1 vectorized PCM mixing/resampling where safe and non-IRQ.
+### Milestone 2 — Gravis Ultrasound MAX Native Audio & `DSOUND.DLL` Backend *(Complete — Verified on Real PIII 500MHz Hardware)*
+- **Phase 2A (`SB16.DLL` Unified Audio HAL)**: C-based GUS MAX (GF1 + CS4231A) / GUS GF1 / SB16 fallback HAL with flat 4 KB ISR stack (`hx_irq_stub.asm`), non-64KB-crossing 32 KB DPMI DMA buffer, and async 2-step GF1 hardware DRAM DMA (`0x41`/`0x42` + 8237 DMA 7) replacing real-time-overrunning ISR PIO loops.
+- **Phase 2B (`SB16.DLL` + `WINMM.DLL` Wavetable GM & MT-32 Engine)**: Hardware GF1 wavetable GM/MT-32 synthesizer supporting real Gravis 4.11 `ULTRASND.INI`/`DEFAULT.CFG`, `HX_MT32_CFG`, Roland DT1 SysEx auto-switch, and offline CM-32L `.PAT` baker (`tools/bake_mt32_pat/`).
+- **Phase 2C (`DSOUND.DLL` Katmai SSE1 Mixer)**: Multi-voice software mixer (`IDirectSound`, `IDirectSoundBuffer`, `IDirectSoundNotify`, `DuplicateSoundBuffer`) with SSE1+MMX hot path (0 SSE2), `HX_NO_SSE` 386 fallback, and real-hardware CLI players (`tools/hx_players/hxmod.c`, `hxmidi.c`).
+
+#### Future Audio Backlog — DOS Retro Game SDK & Open-Source SoundFont Licensing
+- **Project Positioning**: HX-DOS-X targets **new DOS Retro Game development** as an SDK/runtime library. MT-32 / CM-32L support is strictly for legacy compatibility and testing (Roland ROMs and derived `.PAT` banks are never bundled or redistributed).
+- **Planned Enhancement**: Add `HX_GM_CFG` environment override in `Src/SB16/hx_gus_pat.c` (taking priority over `ULTRADIR`) and an offline `.SF2` → GUS 8.3 `.PAT` baker (`bake_sf2_pat`, 16-bit, `<= 32 KB` per patch) for redistributable GM banks.
+- **Candidate Open-Source SoundFont License Audit**:
+  | SoundFont | Author / License | Redistributable in Retro Game SDK? | Notes & Caveats |
+  | :--- | :--- | :--- | :--- |
+  | **TimGM6mb** | Tim Brechbill (© 2004) / **GPL-2.0** | ⚠️ Copyleft only | Derived `.PAT` banks must also be GPL-2.0; avoid as default asset for non-GPL/commercial retro games. |
+  | **GeneralUser GS** | S. Christian Collins / **License v2.0 (Custom Permissive)** | ✅ Yes (with caveat) | Explicitly permits commercial music, modifying/repackaging (incl. `.PAT` baking), and bundling in free or commercial software/games; requires attribution and no direct hotlinking to author's download files. Caveat: author notes legacy free-internet samples collected since 2000 lack a 100% formal provenance audit (zero claims reported in 25+ years). |
+  | **FluidR3_GM** | Frank Wen (© 2000–2002, 2008) / **MIT License** | ✅ Yes (Recommended) | Standard permissive license allowing modification, `.PAT` baking (~141 MB `.SF2` shrinks to ~5 MB baked 8.3 `.PAT`), and commercial/closed-source game bundling with copyright notice only. |
 
 ### Milestone 3 — NVIDIA GeForce2 MX Linear Framebuffer & SSE1 Blitter (`DDRAW.DLL` / `VESA32.DLL`) *(Planned)*
 - Accelerate `DDRAW.DLL` surface locking, color-conversion, and `Blt`/`BltFast` paths in C using Katmai SSE1 (`movntps` / `prefetchnta` / 64-byte unrolled copies) over AGP linear framebuffer.
