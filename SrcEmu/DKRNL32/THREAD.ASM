@@ -769,6 +769,8 @@ if ?IDLECHECK
 	.endif
 is_not_idle:
 	mov g_dwLastTicks, eax
+	mov g_dwIdleTicks, 0
+	mov g_bCallIdle, 0
 is_idle:
 endif
 

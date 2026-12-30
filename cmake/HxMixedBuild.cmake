@@ -94,3 +94,49 @@ function(hx_add_c_objects)
 
     set(${ARG_OUT_OBJS} "${_result_objs}" PARENT_SCOPE)
 endfunction()
+
+# Attach a valid 16-bit DOS MZ stub (default: DPMIST32.BIN) to a Clang/LLD PE32
+# binary using HX's PEStub.exe so direct DOS execution never hits Invalid Opcode.
+#
+# Usage:
+#   hx_attach_dos_stub(
+#       EXE_PATH <path/to/app.exe>
+#       [STUB_PATH <path/to/stub.bin>]
+#       [TARGET <custom_target_name>]
+#   )
+function(hx_attach_dos_stub)
+    set(_options)
+    set(_oneValueArgs EXE_PATH STUB_PATH TARGET)
+    set(_multiValueArgs)
+    cmake_parse_arguments(ARG "${_options}" "${_oneValueArgs}" "${_multiValueArgs}" ${ARGN})
+
+    if(NOT ARG_EXE_PATH)
+        message(FATAL_ERROR "hx_attach_dos_stub requires EXE_PATH")
+    endif()
+    if(NOT ARG_STUB_PATH)
+        set(_stub_path "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/DPMIST32.BIN")
+    else()
+        set(_stub_path "${ARG_STUB_PATH}")
+    endif()
+    if(NOT HX_PESTUB_EXE)
+        message(FATAL_ERROR "hx_attach_dos_stub requires HX_PESTUB_EXE inherited from top-level CMakeLists.txt")
+    endif()
+
+    if(ARG_TARGET)
+        add_custom_command(
+            TARGET "${ARG_TARGET}" POST_BUILD
+            COMMAND "${HX_PESTUB_EXE}" -q -n -s "${ARG_EXE_PATH}" "${_stub_path}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+            COMMENT "Attaching DOS MZ stub to ${ARG_EXE_PATH}"
+            VERBATIM
+        )
+    else()
+        add_custom_command(
+            OUTPUT "${ARG_EXE_PATH}"
+            COMMAND "${HX_PESTUB_EXE}" -q -n -s "${ARG_EXE_PATH}" "${_stub_path}"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+            APPEND
+            VERBATIM
+        )
+    endif()
+endfunction()
