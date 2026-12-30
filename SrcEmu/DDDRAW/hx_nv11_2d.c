@@ -15,6 +15,7 @@
 #include "hxdosx/x86_io.h"
 #include "hxdosx/ddraw_blt.h"
 #include "hxdosx/nv11_2d.h"
+#include "hxdosx/nv11_overlay.h"
 
 /* NV10 / NV11 / NV15 DMA method offsets (nv_dma.h) */
 #define NV_SURFACE_FORMAT              0x00000300u
@@ -55,6 +56,8 @@ extern uint32_t HX_STDCALL GetEnvironmentVariableA(const char *lpName,
 
 #define NV_STRETCH_BLIT_FORMAT         0x0000E300u
 #define NV_STRETCH_BLIT_FORMAT_DEPTH16 0x00000007u
+#define NV_STRETCH_BLIT_FORMAT_YUYV    0x00000005u
+#define NV_STRETCH_BLIT_FORMAT_UYVY    0x00000006u
 #define NV_STRETCH_BLIT_FORMAT_X8R8G8B8 0x00000004u
 #define NV_STRETCH_BLIT_OPERATION_COPY 0x00000003u
 #define NV_STRETCH_BLIT_CLIP_POINT     0x0000E308u
@@ -113,6 +116,7 @@ static uint32_t g_cached_rop        = 0xFFFFFFFFu;
 static uint32_t g_cached_blit_ck    = 0u;
 static uint32_t g_cached_chroma_bpp = 0u;
 static uint32_t g_cached_chroma_val = 0xFFFFFFFFu;
+static uint32_t g_display_bpp       = 0u;
 
 /* Offscreen VRAM allocator (works on both NV11 and generic VESA LFB) */
 static uint32_t       g_heap_start = 0u;
@@ -616,8 +620,13 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     g_pfifo[0x0495u] = 0x00000001u;
     g_pfifo[0x0140u] = 0x00000001u;
 
-    /* Disable PVIDEO overlay */
-    g_pmc[0x8704u / 4u] = 1u;
+    /* Initialize PVIDEO DMA offsets/limits & keep overlay stopped (nv_hw.c:1433-1438) */
+    g_pmc[0x8704u / 4u] = 1u;          /* PVIDEO_STOP */
+    g_pmc[0x8140u / 4u] = 0u;          /* PVIDEO_INTR_EN */
+    g_pmc[0x8920u / 4u] = 0u;          /* PVIDEO_OFFSET_0 */
+    g_pmc[0x8924u / 4u] = 0u;          /* PVIDEO_OFFSET_1 */
+    g_pmc[0x8908u / 4u] = fb_map - 1u; /* PVIDEO_LIMIT_0 */
+    g_pmc[0x890Cu / 4u] = fb_map - 1u; /* PVIDEO_LIMIT_1 */
 
     /* Setup 32 KB DMA pushbuffer at fb_usable */
     g_dma_base = (volatile uint32_t *)(g_fb_linear + fb_usable);
@@ -717,6 +726,7 @@ HX_STDCALL HX_NO_SSE void hx_nv11_on_mode_set(void *fb_linear,
     }
 
     g_fb_linear = (uint8_t *)fb_linear;
+    g_display_bpp = bpp;
     for (i = 0u; i < NV_MAX_ALLOCS; i++) {
         g_allocs[i].offset = 0u;
         g_allocs[i].size   = 0u;
@@ -748,6 +758,7 @@ HX_STDCALL HX_NO_SSE void hx_nv11_on_mode_set(void *fb_linear,
 }
 
 HX_STDCALL HX_NO_SSE void hx_nv11_on_mode_restore(void) {
+    hx_nv11_overlay_on_mode_restore();
     if (g_stats.active) {
         hx_nv11_sync();
         if (g_pmc) {
@@ -893,7 +904,15 @@ HX_STDCALL HX_NO_SSE void hx_nv11_get_stats(HX_NV11_STATS *out) {
  * Hardware 2D Acceleration Dispatch
  * -------------------------------------------------------------------------- */
 
-static HX_NO_SSE uint32_t nv11_ptr_to_offset(const void *ptr, uint32_t *out_off) {
+volatile uint32_t *hx_nv11_get_pmc(void) {
+    return g_pmc;
+}
+
+uint32_t hx_nv11_get_display_bpp(void) {
+    return g_display_bpp;
+}
+
+uint32_t hx_nv11_ptr_to_offset(const void *ptr, uint32_t *out_off) {
     uintptr_t base = (uintptr_t)g_fb_linear;
     uintptr_t p    = (uintptr_t)ptr;
     uint32_t off;
@@ -923,7 +942,7 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
     if ((dst->lPitch & 63u) != 0u || dst->lPitch == 0u || dst->lPitch > 0xFFFFu) {
         return 0u;
     }
-    if (!nv11_ptr_to_offset(dst->lpSurface, &dst_off)) {
+    if (!hx_nv11_ptr_to_offset(dst->lpSurface, &dst_off)) {
         return 0u;
     }
 
@@ -1017,7 +1036,7 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
         if ((src->lPitch & 63u) != 0u || src->lPitch == 0u || src->lPitch > 0xFFFFu) {
             return 0u;
         }
-        if (!nv11_ptr_to_offset(src->lpSurface, &src_off)) {
+        if (!hx_nv11_ptr_to_offset(src->lpSurface, &src_off)) {
             return 0u;
         }
 
@@ -1043,7 +1062,7 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
         }
 
         is_stretch = (dst_w != src_w || dst_h != src_h) ? 1u : 0u;
-        is_conv    = (src->dwBpp != dst->dwBpp) ? 1u : 0u;
+        is_conv    = (src->dwBpp != dst->dwBpp || src->dwFourCC != 0u) ? 1u : 0u;
 
         /* Case 2: 1:1 same-bpp VRAM->VRAM ImageBlit (opaque or single SrcColorKey) */
         if (!is_stretch && !is_conv) {
@@ -1124,15 +1143,24 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
             return 0u;
         }
 
-        /* Case 3: Hardware ScaledImage (0x77) for 16/32bpp VRAM->VRAM stretch/convert */
-        if ((src->dwBpp == 16u || src->dwBpp == 32u) &&
+        /* Case 3: Hardware ScaledImage (0x77) for 16/32bpp RGB or YUY2/UYVY -> RGB */
+        if (((src->dwFourCC == HX_FOURCC_YUY2 || src->dwFourCC == HX_FOURCC_UYVY) ||
+             (src->dwFourCC == 0u && (src->dwBpp == 16u || src->dwBpp == 32u))) &&
             (dst->dwBpp == 16u || dst->dwBpp == 32u) &&
             src_w >= 2 && src_h >= 2 &&
             src->dwWidth <= 2046u && src->dwHeight <= 2046u) {
             uint32_t dsdx = hx_udiv64_32(((uint64_t)(uint32_t)src_w << 20), (uint32_t)dst_w);
             uint32_t dtdy = hx_udiv64_32(((uint64_t)(uint32_t)src_h << 20), (uint32_t)dst_h);
-            uint32_t sfmt = (src->dwBpp == 16u) ? NV_STRETCH_BLIT_FORMAT_DEPTH16
-                                                : NV_STRETCH_BLIT_FORMAT_X8R8G8B8;
+            uint32_t sfmt;
+            uint32_t is_yuv = (src->dwFourCC == HX_FOURCC_YUY2 || src->dwFourCC == HX_FOURCC_UYVY) ? 1u : 0u;
+            if (src->dwFourCC == HX_FOURCC_YUY2) {
+                sfmt = NV_STRETCH_BLIT_FORMAT_YUYV;
+            } else if (src->dwFourCC == HX_FOURCC_UYVY) {
+                sfmt = NV_STRETCH_BLIT_FORMAT_UYVY;
+            } else {
+                sfmt = (src->dwBpp == 16u) ? NV_STRETCH_BLIT_FORMAT_DEPTH16
+                                           : NV_STRETCH_BLIT_FORMAT_X8R8G8B8;
+            }
             uint32_t src_pitch_flags = src->lPitch | (1u << 16) | (1u << 24); /* ORIGIN_CENTER | BILINEAR */
             uint32_t src_point = (((uint32_t)srect.top << 20) & 0xFFFF0000u) |
                                  (((uint32_t)srect.left << 4) & 0xFFFFu);
@@ -1190,6 +1218,9 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
             if (emitted) {
                 nv11_kickoff();
                 g_stats.hw_stretch_ops++;
+                if (is_yuv) {
+                    hx_nv11_note_ovl_yuv_blit();
+                }
             }
             return g_stats.faulted ? 0u : 1u;
         }

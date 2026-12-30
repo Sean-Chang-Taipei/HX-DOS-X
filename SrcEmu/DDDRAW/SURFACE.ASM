@@ -87,7 +87,17 @@ ddpfPixelFormat	DDPIXELFORMAT <>
 ddColorKey	DDCOLORKEY <>
 ifdef ?HX_DDRAW_ACCEL
 ddDestColorKey	DDCOLORKEY <>
+ddDestOverlayCK	DDCOLORKEY <>
+ddSrcOverlayCK	DDCOLORKEY <>
 dwColorKeyFlags	dd ?
+ife ?OVERLAYEMU
+ptOLPos		POINT <>
+endif
+rcOvlSrc		RECT <>
+rcOvlDst		RECT <>
+lpOvlDest		dd ?
+dwOvlFlags		dd ?
+bOvlVisible		dd ?
 endif
 DDSF	ends
 
@@ -107,7 +117,19 @@ dwSrcCkHigh		dd ?	;+40
 dwDstCkLow		dd ?	;+44
 dwDstCkHigh		dd ?	;+48
 dwCkFlags		dd ?	;+52
+dwFourCC		dd ?	;+56
 HX_DD_SURFACE_INFO ends
+
+HX_DD_OVERLAY_PARAMS struct
+pDst			dd ?	;+0
+pSrc			dd ?	;+4
+pDstRect		dd ?	;+8
+pSrcRect		dd ?	;+12
+dwFlags			dd ?	;+16
+dwDestCk		dd ?	;+20
+useDestCk		dd ?	;+24
+isFlip			dd ?	;+28
+HX_DD_OVERLAY_PARAMS ends
 
 HX_DD_BLT_PARAMS struct
 pDst			dd ?	;+0
@@ -403,6 +425,12 @@ Release proc uses ebx pThis:dword
 		mov eax, [ebx].DDSF.dwCnt
 		dec [ebx].DDSF.dwCnt
 		.if (ZERO?)
+ifdef ?HX_DDRAW_ACCEL
+			.if (([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_OVERLAY) && [ebx].DDSF.bOvlVisible)
+				invoke hx_nv11_overlay_hide
+				mov [ebx].DDSF.bOvlVisible, 0
+			.endif
+endif
 			.if ([ebx].DDSF.dwFlags & FDDSF_ALLOCATED)
 				.if ([ebx].DDSF.dwFlags & FDDSF_VIRTALLOC)
 					invoke VirtualFree, [ebx].DDSF.lpSurface, 0, MEM_RELEASE
@@ -638,9 +666,56 @@ FillSurfInfo proc uses eax ecx esi edi pDDSF:dword, pInfo:dword
 		mov [edi].HX_DD_SURFACE_INFO.dwDstCkHigh, eax
 		mov eax, [esi].DDSF.dwColorKeyFlags
 		mov [edi].HX_DD_SURFACE_INFO.dwCkFlags, eax
+		xor eax, eax
+		.if ([esi].DDSF.ddpfPixelFormat.dwFlags & DDPF_FOURCC)
+			mov eax, [esi].DDSF.ddpfPixelFormat.dwFourCC
+		.endif
+		mov [edi].HX_DD_SURFACE_INFO.dwFourCC, eax
 		ret
 		align 4
 FillSurfInfo endp
+
+FillOvlParams proc uses ebx esi edi pSrc:dword, pDst:dword, pSrcRect:dword, pDstRect:dword,
+			dwFlags:dword, lpFx:ptr DDOVERLAYFX, isFlip:dword,
+			pParams:ptr HX_DD_OVERLAY_PARAMS, pSrcInfo:ptr HX_DD_SURFACE_INFO, pDstInfo:ptr HX_DD_SURFACE_INFO
+
+		invoke FillSurfInfo, pSrc, pSrcInfo
+		.if (pDst)
+			invoke FillSurfInfo, pDst, pDstInfo
+		.endif
+		mov edi, pParams
+		mov eax, pDstInfo
+		.if (!pDst)
+			xor eax, eax
+		.endif
+		mov [edi].HX_DD_OVERLAY_PARAMS.pDst, eax
+		mov eax, pSrcInfo
+		mov [edi].HX_DD_OVERLAY_PARAMS.pSrc, eax
+		mov eax, pDstRect
+		mov [edi].HX_DD_OVERLAY_PARAMS.pDstRect, eax
+		mov eax, pSrcRect
+		mov [edi].HX_DD_OVERLAY_PARAMS.pSrcRect, eax
+		mov eax, dwFlags
+		mov [edi].HX_DD_OVERLAY_PARAMS.dwFlags, eax
+		mov eax, isFlip
+		mov [edi].HX_DD_OVERLAY_PARAMS.isFlip, eax
+		mov [edi].HX_DD_OVERLAY_PARAMS.dwDestCk, 0
+		mov [edi].HX_DD_OVERLAY_PARAMS.useDestCk, 0
+		mov ecx, dwFlags
+		.if ((ecx & DDOVER_KEYDESTOVERRIDE) && lpFx)
+			mov esi, lpFx
+			mov eax, [esi].DDOVERLAYFX.dckDestColorkey.dwColorSpaceLowValue
+			mov [edi].HX_DD_OVERLAY_PARAMS.dwDestCk, eax
+			mov [edi].HX_DD_OVERLAY_PARAMS.useDestCk, 1
+		.elseif ((ecx & DDOVER_KEYDEST) && pDst)
+			mov esi, pDst
+			mov eax, [esi].DDSF.ddDestOverlayCK.dwColorSpaceLowValue
+			mov [edi].HX_DD_OVERLAY_PARAMS.dwDestCk, eax
+			mov [edi].HX_DD_OVERLAY_PARAMS.useDestCk, 1
+		.endif
+		ret
+		align 4
+FillOvlParams endp
 
 BltInternal proc uses ebx esi edi pThis:dword, lpDestRect:ptr RECT,
 			lpDDSrcSurface:LPDIRECTDRAWSURFACE, lpSrcRect:ptr RECT,
@@ -1245,7 +1320,18 @@ EnumOverlayZOrders endp
 
 Flip proc uses ebx pThis:dword, lpDDSurface:LPDIRECTDRAWSURFACE, dwFlags:DWORD
 
+ifdef ?HX_DDRAW_ACCEL
+local	ovlDstInfo:HX_DD_SURFACE_INFO
+local	ovlSrcInfo:HX_DD_SURFACE_INFO
+local	ovlParams:HX_DD_OVERLAY_PARAMS
+endif
+
 		mov ebx, pThis
+
+ifdef ?HX_DDRAW_ACCEL
+		test [ebx].DDSF.ddsCaps.dwCaps, DDSCAPS_OVERLAY
+		jnz flip_do_rotate
+endif
 
 if 1
 		test byte ptr [ebx].DDSF.dwFlags, FDDSF_FLIPSCHED
@@ -1262,6 +1348,7 @@ flipok:
 		and byte ptr [ebx].DDSF.dwFlags, not FDDSF_FLIPSCHED
 endif
 
+flip_rotate_cont:
 		.if (lpDDSurface)
 			mov eax, [ebx].DDSF.pFlipChain
 ;--- if lpDDSurface is != null, it must be found in flip chain
@@ -1307,6 +1394,20 @@ else
 		pop [ebx].DDSF.lpSurface
 		mov ebx, pThis
 endif
+ifdef ?HX_DDRAW_ACCEL
+		.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_OVERLAY)
+			.if ([ebx].DDSF.bOvlVisible && [ebx].DDSF.lpOvlDest)
+				invoke FillOvlParams, ebx, [ebx].DDSF.lpOvlDest, addr [ebx].DDSF.rcOvlSrc, addr [ebx].DDSF.rcOvlDst, [ebx].DDSF.dwOvlFlags, 0, 1, addr ovlParams, addr ovlSrcInfo, addr ovlDstInfo
+				invoke hx_nv11_overlay_update, addr ovlParams
+				test dwFlags, DDFLIP_NOVSYNC
+				.if (ZERO?)
+					invoke vf([ebx].DDSF.lpDD, IDirectDraw, WaitForVerticalBlank), DDWAITVB_BLOCKBEGIN, 0
+				.endif
+			.endif
+			mov eax, DD_OK
+			jmp exit
+		.endif
+endif
 		mov eax, [ebx].DDSF.lpSurface
 		sub eax, [ebx].DDSF.lpVidStart
 ifdef ?HX_DDRAW_ACCEL
@@ -1331,6 +1432,8 @@ endif
 exit:
 		@strace	<"DirectDrawSurface::Flip(", pThis, ", ", lpDDSurface, ", ", dwFlags, ")=", eax>
 		ret
+flip_do_rotate:
+		jmp flip_rotate_cont
 error:
 		mov eax, DDERR_NOTFLIPPABLE
 		jmp exit
@@ -1544,7 +1647,25 @@ GetFlipStatus endp
 		@MakeStub GetOverlayPosition, 2, DDSF.vft2
 
 GetOverlayPosition proc pThis:dword,lplX:ptr dword, lpLY:ptr dword
+ifdef ?HX_DDRAW_ACCEL
+		mov ecx, pThis
+		test [ecx].DDSF.ddsCaps.dwCaps, DDSCAPS_OVERLAY
+		.if (ZERO?)
+			mov eax, DDERR_NOTAOVERLAYSURFACE
+		.elseif (!lplX || !lpLY)
+			mov eax, DDERR_INVALIDPARAMS
+		.else
+			mov edx, lplX
+			mov eax, [ecx].DDSF.ptOLPos.x
+			mov [edx], eax
+			mov edx, lpLY
+			mov eax, [ecx].DDSF.ptOLPos.y
+			mov [edx], eax
+			mov eax, DD_OK
+		.endif
+else
 		mov eax, DDERR_NOTAOVERLAYSURFACE
+endif
 		@strace	<"DirectDrawSurface::GetOverlayPosition(", pThis, ")=", eax>
 		ret
 		align 4
@@ -1782,9 +1903,21 @@ SetColorKey proc pThis:dword, dwFlags:DWORD, lpDDColorKey:ptr DDCOLORKEY
 ifdef ?HX_DDRAW_ACCEL
 		.if (!edx)
 			mov eax, dwFlags
-			and eax, DDCKEY_SRCBLT or DDCKEY_DESTBLT
+			and eax, DDCKEY_SRCBLT or DDCKEY_DESTBLT or DDCKEY_DESTOVERLAY or DDCKEY_SRCOVERLAY
 			not eax
 			and [ecx].DDSF.dwColorKeyFlags, eax
+		.elseif (dwFlags & DDCKEY_DESTOVERLAY)
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceLowValue
+			mov [ecx].DDSF.ddDestOverlayCK.dwColorSpaceLowValue, eax
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceHighValue
+			mov [ecx].DDSF.ddDestOverlayCK.dwColorSpaceHighValue, eax
+			or [ecx].DDSF.dwColorKeyFlags, DDCKEY_DESTOVERLAY
+		.elseif (dwFlags & DDCKEY_SRCOVERLAY)
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceLowValue
+			mov [ecx].DDSF.ddSrcOverlayCK.dwColorSpaceLowValue, eax
+			mov eax, [edx].DDCOLORKEY.dwColorSpaceHighValue
+			mov [ecx].DDSF.ddSrcOverlayCK.dwColorSpaceHighValue, eax
+			or [ecx].DDSF.dwColorKeyFlags, DDCKEY_SRCOVERLAY
 		.elseif (dwFlags & DDCKEY_DESTBLT)
 			mov eax, [edx].DDCOLORKEY.dwColorSpaceLowValue
 			mov [ecx].DDSF.ddDestColorKey.dwColorSpaceLowValue, eax
@@ -1813,9 +1946,39 @@ SetColorKey endp
 		@MakeStub SetOverlayPosition, 3, DDSF.vft3
 		@MakeStub SetOverlayPosition, 2, DDSF.vft2
 
-SetOverlayPosition proc pThis:dword, lX:DWORD, lY:DWORD
+SetOverlayPosition proc uses ebx pThis:dword, lX:DWORD, lY:DWORD
 
-if ?OVERLAYEMU
+ifdef ?HX_DDRAW_ACCEL
+local	ovlDstInfo:HX_DD_SURFACE_INFO
+local	ovlSrcInfo:HX_DD_SURFACE_INFO
+local	ovlParams:HX_DD_OVERLAY_PARAMS
+		mov ebx, pThis
+		test [ebx].DDSF.ddsCaps.dwCaps, DDSCAPS_OVERLAY
+		.if (ZERO?)
+			mov eax, DDERR_NOTAOVERLAYSURFACE
+		.else
+			mov edx, lX
+			mov eax, lY
+			mov [ebx].DDSF.ptOLPos.x, edx
+			mov [ebx].DDSF.ptOLPos.y, eax
+			mov ecx, [ebx].DDSF.rcOvlDst.right
+			sub ecx, [ebx].DDSF.rcOvlDst.left
+			mov [ebx].DDSF.rcOvlDst.left, edx
+			add edx, ecx
+			mov [ebx].DDSF.rcOvlDst.right, edx
+			mov ecx, [ebx].DDSF.rcOvlDst.bottom
+			sub ecx, [ebx].DDSF.rcOvlDst.top
+			mov [ebx].DDSF.rcOvlDst.top, eax
+			add eax, ecx
+			mov [ebx].DDSF.rcOvlDst.bottom, eax
+			.if ([ebx].DDSF.bOvlVisible && [ebx].DDSF.lpOvlDest)
+				invoke FillOvlParams, ebx, [ebx].DDSF.lpOvlDest, addr [ebx].DDSF.rcOvlSrc, addr [ebx].DDSF.rcOvlDst, [ebx].DDSF.dwOvlFlags, 0, 0, addr ovlParams, addr ovlSrcInfo, addr ovlDstInfo
+				invoke hx_nv11_overlay_set_pos, addr ovlParams
+			.else
+				mov eax, DD_OK
+			.endif
+		.endif
+elseif ?OVERLAYEMU
 		mov ecx, pThis
 		mov edx, lX
 		mov eax, lY
@@ -1898,9 +2061,88 @@ Unlock	endp
 		@MakeStub UpdateOverlay, 3, DDSF.vft3
 		@MakeStub UpdateOverlay, 2, DDSF.vft2
 
-UpdateOverlay proc pThis:dword,lpSrcRect:ptr RECT, lpDDDestSurface:dword, 
+UpdateOverlay proc uses ebx esi edi pThis:dword,lpSrcRect:ptr RECT, lpDDDestSurface:dword, 
 			lpDestRect:ptr RECT, dwFlags:DWORD, lpDDOverlayFx:ptr DDOVERLAYFX
-if ?OVERLAYEMU
+ifdef ?HX_DDRAW_ACCEL
+local	ovlDstInfo:HX_DD_SURFACE_INFO
+local	ovlSrcInfo:HX_DD_SURFACE_INFO
+local	ovlParams:HX_DD_OVERLAY_PARAMS
+		mov ebx, pThis
+		test [ebx].DDSF.ddsCaps.dwCaps, DDSCAPS_OVERLAY
+		.if (ZERO?)
+			mov eax, DDERR_NOTAOVERLAYSURFACE
+			jmp uo_exit
+		.endif
+		.if (dwFlags & DDOVER_HIDE)
+			invoke hx_nv11_overlay_hide
+			mov [ebx].DDSF.bOvlVisible, 0
+			mov eax, DD_OK
+			jmp uo_exit
+		.endif
+		.if (!lpDDDestSurface)
+			mov eax, DDERR_INVALIDPARAMS
+			jmp uo_exit
+		.endif
+		mov esi, lpSrcRect
+		.if (esi)
+			mov eax, [esi].RECT.left
+			mov [ebx].DDSF.rcOvlSrc.left, eax
+			mov eax, [esi].RECT.top
+			mov [ebx].DDSF.rcOvlSrc.top, eax
+			mov eax, [esi].RECT.right
+			mov [ebx].DDSF.rcOvlSrc.right, eax
+			mov eax, [esi].RECT.bottom
+			mov [ebx].DDSF.rcOvlSrc.bottom, eax
+		.else
+			mov [ebx].DDSF.rcOvlSrc.left, 0
+			mov [ebx].DDSF.rcOvlSrc.top, 0
+			mov eax, [ebx].DDSF.dwWidth
+			mov [ebx].DDSF.rcOvlSrc.right, eax
+			mov eax, [ebx].DDSF.dwHeight
+			mov [ebx].DDSF.rcOvlSrc.bottom, eax
+		.endif
+		mov esi, lpDestRect
+		mov edi, lpDDDestSurface
+		.if (esi)
+			mov eax, [esi].RECT.left
+			mov [ebx].DDSF.rcOvlDst.left, eax
+			mov [ebx].DDSF.ptOLPos.x, eax
+			mov eax, [esi].RECT.top
+			mov [ebx].DDSF.rcOvlDst.top, eax
+			mov [ebx].DDSF.ptOLPos.y, eax
+			mov eax, [esi].RECT.right
+			mov [ebx].DDSF.rcOvlDst.right, eax
+			mov eax, [esi].RECT.bottom
+			mov [ebx].DDSF.rcOvlDst.bottom, eax
+		.else
+			mov [ebx].DDSF.rcOvlDst.left, 0
+			mov [ebx].DDSF.ptOLPos.x, 0
+			mov [ebx].DDSF.rcOvlDst.top, 0
+			mov [ebx].DDSF.ptOLPos.y, 0
+			mov eax, [edi].DDSF.dwWidth
+			mov [ebx].DDSF.rcOvlDst.right, eax
+			mov eax, [edi].DDSF.dwHeight
+			mov [ebx].DDSF.rcOvlDst.bottom, eax
+		.endif
+		mov [ebx].DDSF.lpOvlDest, edi
+		mov eax, dwFlags
+		and eax, not (DDOVER_SHOW or DDOVER_HIDE or DDOVER_KEYDESTOVERRIDE)
+		mov [ebx].DDSF.dwOvlFlags, eax
+		.if ((dwFlags & DDOVER_KEYDESTOVERRIDE) && lpDDOverlayFx)
+			mov esi, lpDDOverlayFx
+			mov eax, [esi].DDOVERLAYFX.dckDestColorkey.dwColorSpaceLowValue
+			mov [edi].DDSF.ddDestOverlayCK.dwColorSpaceLowValue, eax
+			mov eax, [esi].DDOVERLAYFX.dckDestColorkey.dwColorSpaceHighValue
+			mov [edi].DDSF.ddDestOverlayCK.dwColorSpaceHighValue, eax
+			or [ebx].DDSF.dwOvlFlags, DDOVER_KEYDEST
+		.endif
+		invoke FillOvlParams, ebx, edi, addr [ebx].DDSF.rcOvlSrc, addr [ebx].DDSF.rcOvlDst, dwFlags, lpDDOverlayFx, 0, addr ovlParams, addr ovlSrcInfo, addr ovlDstInfo
+		invoke hx_nv11_overlay_update, addr ovlParams
+		.if (eax == DD_OK)
+			mov [ebx].DDSF.bOvlVisible, 1
+		.endif
+uo_exit:
+elseif ?OVERLAYEMU
 		invoke Blt, lpDDDestSurface, lpDestRect, pThis, lpSrcRect, 0, lpDDOverlayFx
 else
 		mov eax, DDERR_UNSUPPORTED
@@ -2199,6 +2441,8 @@ Create@DDSurface proc public uses ebx esi edi lpDD: LPDIRECTDRAW, pSurfaceDesc:p
 
 local	svi:SVGAINFO
 local	dwBBCnt:dword
+local	dwAllocBytes:dword
+local	bFourCC:dword
 
 		@strace <"Create@DDSurface(", lpDD, ", ", pSurfaceDesc, ") enter">
 
@@ -2227,6 +2471,7 @@ local	dwBBCnt:dword
 			mov [ebx].DDSF.lPitch, eax
 		.endif
 		mov dwBBCnt, 0
+		mov bFourCC, 0
 		.if (ecx & DDSD_BACKBUFFERCOUNT)
 			mov eax, [esi].DDSURFACEDESC.dwBackBufferCount
 			mov dwBBCnt, eax
@@ -2278,7 +2523,14 @@ local	dwBBCnt:dword
 			mov eax, [esi].DDSURFACEDESC.dwWidth
 			mov [ebx].DDSF.dwWidth, eax
 ;--- is it valid to set the pixel format for back surfaces?
+			mov bFourCC, 0
 			.if ([esi].DDSURFACEDESC.dwFlags & DDSD_PIXELFORMAT)
+				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwSize
+				mov [ebx].DDSF.ddpfPixelFormat.dwSize, eax
+				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwFlags
+				mov [ebx].DDSF.ddpfPixelFormat.dwFlags, eax
+				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwFourCC
+				mov [ebx].DDSF.ddpfPixelFormat.dwFourCC, eax
 				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwRGBBitCount
 				mov [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount, eax
 				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwRBitMask
@@ -2287,6 +2539,15 @@ local	dwBBCnt:dword
 				mov [ebx].DDSF.ddpfPixelFormat.dwGBitMask, eax
 				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwBBitMask
 				mov [ebx].DDSF.ddpfPixelFormat.dwBBitMask, eax
+ifdef ?HX_DDRAW_ACCEL
+				.if ([esi].DDSURFACEDESC.ddpfPixelFormat.dwFlags & DDPF_FOURCC)
+					invoke hx_ddraw_is_supported_fourcc, [esi].DDSURFACEDESC.ddpfPixelFormat.dwFourCC
+					.if (!eax)
+						jmp error2
+					.endif
+					mov bFourCC, 1
+				.endif
+endif
 			.else
 				invoke GetVesaMode
 				mov ecx, eax
@@ -2296,7 +2557,25 @@ local	dwBBCnt:dword
 					invoke SetPixelFormat
 				.endif
 			.endif
-			.if (![ebx].DDSF.lPitch)
+			.if (bFourCC)
+				mov eax, [ebx].DDSF.ddpfPixelFormat.dwFourCC
+				.if (eax == 32315659h || eax == 30323449h) ; 'YV12' / 'I420'
+					.if (![ebx].DDSF.lPitch)
+						mov eax, [ebx].DDSF.dwWidth
+						add eax, 1
+						and eax, not 1
+						mov [ebx].DDSF.lPitch, eax
+					.endif
+					mov [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount, 12
+				.else ; 'YUY2' / 'UYVY'
+					.if (![ebx].DDSF.lPitch)
+						mov eax, [ebx].DDSF.dwWidth
+						shl eax, 1
+						mov [ebx].DDSF.lPitch, eax
+					.endif
+					mov [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount, 16
+				.endif
+			.elseif (![ebx].DDSF.lPitch)
 				mov eax, [ebx].DDSF.dwWidth
 				mul [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount
 				shr eax, 3
@@ -2307,7 +2586,26 @@ local	dwBBCnt:dword
 ;--- init surface pointer 
 
 		mov edx, [esi].DDSURFACEDESC.ddsCaps
+ifdef ?HX_DDRAW_ACCEL
+		.if ((edx & DDSCAPS_OVERLAY) && !(edx & DDSCAPS_SYSTEMMEMORY))
+			or edx, DDSCAPS_VIDEOMEMORY
+		.endif
+endif
 		mov [ebx].DDSF.ddsCaps.dwCaps, edx
+ifdef ?HX_DDRAW_ACCEL
+		mov eax, [ebx].DDSF.dwHeight
+		mul [ebx].DDSF.lPitch
+		.if (bFourCC)
+			mov ecx, [ebx].DDSF.ddpfPixelFormat.dwFourCC
+			.if (ecx == 32315659h || ecx == 30323449h)
+				mov ecx, eax
+				shr ecx, 1
+				add eax, ecx
+			.endif
+		.endif
+		mov dwAllocBytes, eax
+		mov edx, [ebx].DDSF.ddsCaps.dwCaps
+endif
 		
 		.if (edx & DDSCAPS_PRIMARYSURFACE)
 			or [ebx].DDSF.ddsCaps.dwCaps, DDSCAPS_VISIBLE or DDSCAPS_VIDEOMEMORY or DDSCAPS_LOCALVIDMEM
@@ -2321,10 +2619,19 @@ ifdef ?HX_DDRAW_ACCEL
 				add eax, 63
 				and eax, not 63
 				mov [ebx].DDSF.lPitch, eax
+				mov eax, [ebx].DDSF.dwHeight
+				mul [ebx].DDSF.lPitch
+				.if (bFourCC)
+					mov ecx, [ebx].DDSF.ddpfPixelFormat.dwFourCC
+					.if (ecx == 32315659h || ecx == 30323449h)
+						mov ecx, eax
+						shr ecx, 1
+						add eax, ecx
+					.endif
+				.endif
+				mov dwAllocBytes, eax
 			.endif
-			mov eax, [ebx].DDSF.dwHeight
-			mul [ebx].DDSF.lPitch
-			invoke hx_nv11_vram_alloc, eax
+			invoke hx_nv11_vram_alloc, dwAllocBytes
 			.if (eax)
 				or [ebx].DDSF.dwFlags, FDDSF_NV11VRAM
 				or [ebx].DDSF.ddsCaps.dwCaps, DDSCAPS_LOCALVIDMEM
@@ -2332,9 +2639,7 @@ ifdef ?HX_DDRAW_ACCEL
 			.else
 				test dwMode, 1
 				.if (!ZERO?)
-					mov eax, [ebx].DDSF.dwHeight
-					mul [ebx].DDSF.lPitch
-					invoke AllocVideoMemory, lpDD, eax
+					invoke AllocVideoMemory, lpDD, dwAllocBytes
 					and eax, eax
 					jz error2
 				.else
@@ -2361,10 +2666,14 @@ endif
 			jnz error
 @@:
 @alloc_sysmem:
+ifdef ?HX_DDRAW_ACCEL
+			mov eax, dwAllocBytes
+else
 			mov eax, [ebx].DDSF.dwHeight
 			mul [ebx].DDSF.dwWidth
 			mul [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount
 			shr eax, 3
+endif
 			.if (eax >= 10000h)
 				invoke VirtualAlloc, 0, eax, MEM_COMMIT, PAGE_READWRITE
 				.if (eax)
@@ -2427,11 +2736,18 @@ endif
 					.endif
 				.endif
 				mov [ecx].DDSURFACEDESC.dwFlags, DDSD_CAPS or DDSD_WIDTH or DDSD_HEIGHT
+				.if (bFourCC)
+					or [ecx].DDSURFACEDESC.dwFlags, DDSD_PIXELFORMAT
+				.endif
 				push [ebx].DDSF.dwWidth
 				pop [ecx].DDSURFACEDESC.dwWidth
 				push [ebx].DDSF.dwHeight
 				pop [ecx].DDSURFACEDESC.dwHeight
-				invoke Create@DDSurface, lpDD, ecx, 1
+				.if (bFourCC)
+					invoke Create@DDSurface, lpDD, ecx, 0
+				.else
+					invoke Create@DDSurface, lpDD, ecx, 1
+				.endif
 				add esp, sizeof DDSURFACEDESC
 				pop ecx
 				and eax, eax

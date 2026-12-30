@@ -85,7 +85,17 @@ DDCKEY_SRCBLT			EQU	00000008h
 DDCKEY_SRCOVERLAY		EQU	00000010h
 
 DDCKEYCAPS_DESTBLT		EQU	00000001h
+DDCKEYCAPS_DESTOVERLAY	EQU	00000004h
+DDCKEYCAPS_DESTOVERLAYYUV EQU 00000020h
 DDCKEYCAPS_SRCBLT		EQU	00000200h
+
+DDOVER_HIDE				EQU	00000200h
+DDOVER_KEYDEST			EQU	00000400h
+DDOVER_KEYDESTOVERRIDE	EQU	00000800h
+DDOVER_KEYSRC			EQU	00001000h
+DDOVER_KEYSRCOVERRIDE	EQU	00002000h
+DDOVER_SHOW				EQU	00004000h
+DDOVER_DDFX				EQU	00080000h
 
 DDSCAPS struct
 dwCaps    DD ?
@@ -137,6 +147,21 @@ DDCOLORKEY struct
 dwColorSpaceLowValue  dd ?          ;/ low boundary of color space that is to
 dwColorSpaceHighValue dd ?          ;/ high boundary of color space that is
 DDCOLORKEY ends
+
+DDOVERLAYFX struct
+dwSize						DWORD	?	;+0
+dwAlphaEdgeConstBitDepth	DWORD	?	;+4
+dwAlphaEdgeConst			DWORD	?	;+8
+dwAlphaDestConstBitDepth	DWORD	?	;+12
+dwAlphaDestConst			DWORD	?	;+16
+dwAlphaSrcConstBitDepth		DWORD	?	;+20
+dwAlphaSrcConst				DWORD	?	;+24
+dwDDFX						DWORD	?	;+28
+dckDestColorkey				DDCOLORKEY <> ;+32
+dckSrcColorkey				DDCOLORKEY <> ;+40
+dwFlags						DWORD	?	;+48
+dwReserved					DWORD	?	;+52
+DDOVERLAYFX ends
 
 PALETTEENTRY	struct
 peRed	BYTE	?

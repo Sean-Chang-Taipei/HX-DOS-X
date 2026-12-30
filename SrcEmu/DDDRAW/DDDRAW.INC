@@ -65,4 +65,9 @@ hx_nv11_flip            proto stdcall :dword
 hx_nv11_vram_alloc      proto stdcall :dword
 hx_nv11_vram_free       proto stdcall :dword
 hx_nv11_vram_free_bytes proto stdcall
+hx_ddraw_get_fourcc_codes    proto stdcall :ptr dword, :ptr dword
+hx_ddraw_is_supported_fourcc proto stdcall :dword
+hx_nv11_overlay_update       proto stdcall :ptr
+hx_nv11_overlay_set_pos      proto stdcall :ptr
+hx_nv11_overlay_hide         proto stdcall
 endif

@@ -366,3 +366,23 @@ Captured from clean `D:\HXTEST\C3_*.TXT` on real Pentium III 500MHz Katmai + NVI
   - `WINMM` (`TIME.ASM`/`MIDIOUT.ASM`): preserve `TIMEOBJ.fuEvent` across `lpProc` (eliminates UAF), serialize `_midithreadproc` with `g_csMM`, and drain short SysEx (`<= 64 B`) synchronously without spawning periodic timers.
   - `SHMUP2D` (`tools/hx_shmup2d/shmup2d.c`): `-11 dB` PCM BGM headroom, narrowed `±1600` stereo pan, boosted SFX levels, silent `--settle` window after Frame 0 `Flip()`, and SMF `.PAT` pre-scan (`PRELOAD_MS=498`, QEMU `MAX_FRAME_US` `449 ms → 29.6 ms`, `DROPPED_22MS=0`).
 
+### 9.3 Phase 3D NV11 `PVIDEO` Hardware YUV Overlay Real-Hardware Results
+
+Captured from clean `D:\HXTEST\M3D_LOG.TXT` and real-hardware video `VID_20261230_211419.mp4` on Pentium III 500MHz Katmai + NVIDIA GeForce2 MX 64MB (`NV11`, `10DE:0110`) + Gravis UltraSound (`640×480×16`, `--settle 3000 --frames 300`, clean text-mode restoration):
+
+- **Implementation Files**:
+  - `Include/DDRAW.INC`, `Include/hxdosx/ddraw_blt.h`, `Include/hxdosx/nv11_2d.h`, `Include/hxdosx/nv11_overlay.h`
+  - `SrcEmu/DDDRAW/hx_nv11_overlay.c` (FourCC discovery, Katmai MMX/SSE1 `movntq`/`sfence` + `HX_NO_SSE` 386 `YV12`/`I420 → YUY2` packer, double-buffered 64-byte-aligned VRAM staging, NV11 `PVIDEO` register programming matching `xf86-video-nv` `nv_video.c:183-216, 480-555`, integer BT.601 studio-swing YUV→RGB565/XRGB8888 software fallback)
+  - `SrcEmu/DDDRAW/hx_nv11_2d.c` (`PVIDEO_STOP`/`INTR_EN`/`OFFSET_0..1`/`LIMIT_0..1` init in `nv11_hw_start()` matching `nv_hw.c:1433-1438` without touching `PRAMDAC`/CRTC; `ScaledImage (0x77)` `YUY2`/`UYVY` support)
+  - `SrcEmu/DDDRAW/hx_ddraw_blt.c`, `SrcEmu/DDDRAW/DDOBJECT.ASM`, `SrcEmu/DDDRAW/SURFACE.ASM`, `SrcEmu/DDDRAW/DDDRAW.INC`, `SrcEmu/DDDRAW/CMakeLists.txt`
+- **Real-Hardware Verification (`M3D_LOG.TXT` & `VID_20261230_211419.mp4`)**:
+  - `M3D_API=PASS`: `FOURCC_COUNT=4`, `CAPS=0xA4406B40` (`YUY2`, `UYVY`, `YV12`, `I420`)
+  - `M3D_YUV_BLT=PASS`: `YUY2`, `UYVY`, `YV12`, `I420` × `16b` / `32b` all `PASS`
+  - `NV11_ACTIVE=1`, `VID:DID=0x000010DE:0x00000110`, `SSE1_PACK=1`, `PACK_CRC=0x80D7D131 MATCH=1` (`M3D_PACK_CRC=PASS`)
+  - `OVL_FLIPS=300`, `AVG_FLIP_US=33,323 µs` (30.0 FPS), `AVG_FILL_US=2,381 µs`, `OVL_OPS=3`, `YUV_BLITS=10`
+  - `PVIDEO_STOP_SHOW=0`, `PVIDEO_STOP_HIDE=1`, `PVIDEO_BUF=0x00000010`, `PVIDEO_CK=0x0000F81F`, `FAULT=0`
+  - `M3D_HW_OVL_PROOF=PASS`, `M3D_OVL_SHOW_FLIP_HIDE=PASS`, `M3D_TEST=PASS`
+  - Visual & audio confirmed in `VID_20261230_211419.mp4`: accurate 8-bar SMPTE BT.601 colors, smooth 1.5× HW upscale (`320×240 → 480×360`), instant clean `HIDE` revealing magenta (`0xF81F`) colorkey box + white crosshairs, clean text-mode exit, and glitch-free 440 Hz GUS audio.
+- **Deferred Optimization (Future MPEG Player)**:
+  - Keep planar `YV12`/`I420` overlay surfaces in cached system memory (leaving `YUY2`/`UYVY` in VRAM for zero-copy `PVIDEO`) so MMX/SSE1 `movntq` avoids uncached AGP VRAM reads (~15 ms/frame → `< 1 ms/frame`), locking 60 FPS (`~16.7 ms`). Deferred until implementing the standalone MPEG1/MPEG2 player after Milestone 4.
+

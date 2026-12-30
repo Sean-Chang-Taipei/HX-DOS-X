@@ -21,6 +21,7 @@
 #include "hxdosx/x86_io.h"
 #include "hxdosx/ddraw_blt.h"
 #include "hxdosx/nv11_2d.h"
+#include "hxdosx/nv11_overlay.h"
 
 extern uint32_t HX_STDCALL GetEnvironmentVariableA(const char *lpName,
                                                    char *lpBuffer,
@@ -123,6 +124,13 @@ HX_STDCALL HX_NO_SSE void hx_ddraw_blt_init(void) {
     hx_nv11_init(allow_nv11);
 }
 
+HX_STDCALL HX_NO_SSE uint32_t hx_ddraw_sse1_enabled(void) {
+    if (!g_ddraw_blt_inited) {
+        hx_ddraw_blt_init();
+    }
+    return g_ddraw_use_sse1;
+}
+
 HX_STDCALL HX_NO_SSE uint32_t hx_ddraw_get_device_id(void *lpDDID, uint32_t dwFlags) {
     uint8_t *p = (uint8_t *)lpDDID;
     HX_NV11_STATS st;
@@ -137,6 +145,10 @@ HX_STDCALL HX_NO_SSE uint32_t hx_ddraw_get_device_id(void *lpDDID, uint32_t dwFl
 
     if (dwFlags == HX_DDID_NV11_STATS_FLAG) {
         hx_nv11_get_stats((HX_NV11_STATS *)lpDDID);
+        return HX_DD_OK;
+    }
+    if (dwFlags == HX_DDID_NV11_OVL_STATS_FLAG) {
+        hx_nv11_get_ovl_stats((HX_NV11_OVL_STATS *)lpDDID);
         return HX_DD_OK;
     }
 
@@ -1410,6 +1422,10 @@ HX_STDCALL HX_NO_SSE uint32_t hx_ddraw_blt_exec(const HX_DD_BLT_PARAMS *p) {
 
     if (!p->src || !p->src->lpSurface) {
         return HX_DDERR_INVALIDPARAMS;
+    }
+
+    if (p->src->dwFourCC != 0u) {
+        return hx_ddraw_yuv_blt(p);
     }
 
     return blt_exec_src(p, &drect, clip_count);
