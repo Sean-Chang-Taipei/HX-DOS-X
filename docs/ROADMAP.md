@@ -64,6 +64,7 @@ Key architectural invariants:
 - **Project Positioning**: HX-DOS-X targets **new DOS Retro Game development** as an SDK/runtime library. MT-32 / CM-32L support is strictly for legacy compatibility and testing (Roland ROMs and derived `.PAT` banks are never bundled or redistributed).
 - **Planned Enhancement**: Add `HX_GM_CFG` environment override in `Src/SB16/hx_gus_pat.c` (taking priority over `ULTRADIR`) and an offline `.SF2` → GUS 8.3 `.PAT` baker (`bake_sf2_pat`, 16-bit, `<= 32 KB` per patch) for redistributable GM banks.
 - **Physical Redbook CD-DA Excluded**: CD-ROM analog audio is out of scope; Retro Game SDK digital music streaming targets `DSOUND.DLL` (WAV / MOD / optional freestanding Ogg Vorbis).
+- **WinMM Independent Volume APIs (Post-Milestone 4)**: Implement `midiOutSetVolume`/`midiOutGetVolume` (advertising `MIDICAPS_VOLUME` in `SrcEmu/WINMM/MIDIOUT.ASM`, wired via `SB16.DLL` to existing `hx_gus_midi_apply_master_vol()` in `Src/SB16/hx_gus_midi.c`) and `waveOutSetVolume`/`waveOutGetVolume` (advertising `WAVECAPS_VOLUME` in `SrcEmu/WINMM/WAVEOUT.ASM`, scaling GF1 PCM / CS4231 / SB16 output in `SB16.DLL`), allowing native Win95 games and `SHMUP2D` to adjust SFX and MIDI music volumes independently without manual `CC 7` scaling.
 - **Candidate Open-Source SoundFont License Audit**:
   | SoundFont | Author / License | Redistributable in Retro Game SDK? | Notes & Caveats |
   | :--- | :--- | :--- | :--- |

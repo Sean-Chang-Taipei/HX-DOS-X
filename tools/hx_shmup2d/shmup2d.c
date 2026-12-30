@@ -285,7 +285,9 @@ typedef struct {
 #define AUDIO_RATE      44100u
 #define BGM_FRAMES      352800u                  /* 8.0 s @ 44.1 kHz */
 #define BGM_BYTES       (BGM_FRAMES * 4u)        /* 1,411,200 B stereo 16-bit */
-#define BGM_VOL_MB      (-1100)                  /* -11 dB headroom so SFX cut cleanly above BGM */
+#define BGM_VOL_MB             (-1100)           /* -11 dB headroom so SFX cut cleanly above BGM */
+#define MIDI_BGM_CC7_DEFAULT   68u               /* match ~-11 dB MIDI BGM headroom below PCM SFX */
+#define MIDI_BGM_CC7_SCALE_NUM 60u
 #define SFX_SHOT_VOICES 4u
 #define SFX_HIT_VOICES  2u
 #define SFX_EXP_VOICES  4u
@@ -1008,6 +1010,12 @@ static HX_NO_SSE void reset_midi_tracks(void) {
         t->done = 0u;
         t->next_tick = (t->cur < t->end) ? (uint64_t)read_vlq(t) : 0u;
     }
+    if (g_hmo) {
+        uint32_t ch;
+        for (ch = 0u; ch < 16u; ch++) {
+            (void)midiOutShortMsg(g_hmo, (0xB0u | ch) | (7u << 8) | (MIDI_BGM_CC7_DEFAULT << 16));
+        }
+    }
 }
 
 static HX_NO_SSE void send_sysex_bounded(const uint8_t *data, uint32_t len) {
@@ -1226,6 +1234,9 @@ static HX_NO_SSE void step_midi_bgm(uint32_t dt_us) {
                 uint8_t hi = (uint8_t)(status & 0xF0u);
                 uint8_t d1 = (t->cur < t->end) ? *t->cur++ : 0u;
                 uint8_t d2 = (hi != 0xC0u && hi != 0xD0u && t->cur < t->end) ? *t->cur++ : 0u;
+                if (hi == 0xB0u && d1 == 7u) {
+                    d2 = (uint8_t)(((uint32_t)d2 * MIDI_BGM_CC7_SCALE_NUM) / 100u);
+                }
                 uint32_t msg = (uint32_t)status | ((uint32_t)d1 << 8) | ((uint32_t)d2 << 16);
                 (void)midiOutShortMsg(g_hmo, msg);
                 g_midi_events++;
