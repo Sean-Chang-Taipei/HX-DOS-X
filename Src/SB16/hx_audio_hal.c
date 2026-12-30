@@ -298,8 +298,13 @@ HX_NO_SSE void HX_STDCALL SndFillDMABuffer(void) {
         return;
     }
     if (st->dma_free != 0u && st->event_proc) {
+        if (st->backend == HX_AUDIO_GUS_GF1 && st->prepared && !st->paused) {
+            uint32_t rec_eflags = hx_irq_save_cli();
+            hx_gf1_pcm_poll_recover(st);
+            hx_irq_restore(rec_eflags);
+        }
         if (st->backend == HX_AUDIO_GUS_GF1 && st->prepared) {
-            for (uint32_t spin = 0u; spin < 200000u; spin++) {
+            for (uint32_t spin = 0u; spin < 10000u; spin++) {
                 if (*(volatile uint8_t *)&st->gf1_dma_busy == 0u) {
                     break;
                 }
@@ -348,6 +353,9 @@ HX_NO_SSE uint64_t HX_STDCALL SndGetPlayCsrPos(uint32_t *pPlayCsr) {
     uint32_t eflags = hx_irq_save_cli();
 
     uint32_t delta = 0u;
+    if (st->backend == HX_AUDIO_GUS_GF1 && st->prepared && !st->paused) {
+        hx_gf1_pcm_poll_recover(st);
+    }
     if (st->backend == HX_AUDIO_GUS_MAX) {
         delta = hx_cs4231_play_delta(st);
     } else if (st->backend == HX_AUDIO_GUS_GF1) {

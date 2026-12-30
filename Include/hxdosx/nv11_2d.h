@@ -23,7 +23,7 @@ typedef struct hx_nv11_stats {
     uint32_t last_read_get;      /* +48: last observed FIFO READ_GET (DWORD idx) */
     uint32_t last_dma_put;       /* +52: last written FIFO dmaPut (DWORD idx) */
     uint32_t faulted;            /* +56: 1 if polling timeout tripped safety stop */
-    uint32_t reserved;           /* +60 */
+    uint32_t hw_ck_blit_ops;     /* +60: HW SrcColorKey ImageBlit commands */
 } HX_NV11_STATS;
 
 _Static_assert(sizeof(HX_NV11_STATS) == 64, "HX_NV11_STATS must be 64 bytes");

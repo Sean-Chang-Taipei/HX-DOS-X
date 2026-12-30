@@ -615,6 +615,312 @@ static HX_TARGET_SSE1 void blt_prefetch_row(const uint8_t *src, uint32_t bytes) 
 }
 
 /* --------------------------------------------------------------------------
+ * Katmai MMX / SSE1 SrcColorKey Block Helpers (ZERO SSE2, single emms/block)
+ * -------------------------------------------------------------------------- */
+
+static HX_TARGET_SSE1 void blt_ck_block_mmx_sys8(uint8_t *dst, uint32_t dpitch,
+                                                 const uint8_t *src, uint32_t spitch,
+                                                 uint32_t w, uint32_t h, uint8_t key) {
+    uint32_t k32 = (uint32_t)key * 0x01010101u;
+    uint32_t k64[2] __attribute__((aligned(8)));
+    uint32_t y;
+    k64[0] = k32;
+    k64[1] = k32;
+    for (y = 0u; y < h; y++) {
+        uint8_t *dp = dst;
+        const uint8_t *sp = src;
+        uint32_t q = w >> 3;
+        uint32_t rem = w & 7u;
+        if (q != 0u) {
+            __asm__ volatile(
+                "movq (%3), %%mm7\n\t"
+                "1:\n\t"
+                "movq (%1), %%mm0\n\t"
+                "movq %%mm0, %%mm1\n\t"
+                "pcmpeqb %%mm7, %%mm1\n\t"
+                "movq (%0), %%mm2\n\t"
+                "pand %%mm1, %%mm2\n\t"
+                "pandn %%mm0, %%mm1\n\t"
+                "por %%mm2, %%mm1\n\t"
+                "movq %%mm1, (%0)\n\t"
+                "addl $8, %0\n\t"
+                "addl $8, %1\n\t"
+                "decl %2\n\t"
+                "jnz 1b"
+                : "+r"(dp), "+r"(sp), "+r"(q)
+                : "r"(k64)
+                : "memory", "cc", "mm0", "mm1", "mm2", "mm7"
+            );
+        }
+        while (rem-- != 0u) {
+            uint8_t p = *sp++;
+            if (p != key) {
+                *dp = p;
+            }
+            dp++;
+        }
+        dst += dpitch;
+        src += spitch;
+    }
+    __asm__ volatile("emms" ::: "memory");
+}
+
+static HX_TARGET_SSE1 void blt_ck_block_mmx_sys16(uint8_t *dst, uint32_t dpitch,
+                                                  const uint8_t *src, uint32_t spitch,
+                                                  uint32_t w, uint32_t h, uint16_t key) {
+    uint32_t k32 = (uint32_t)key | ((uint32_t)key << 16);
+    uint32_t k64[2] __attribute__((aligned(8)));
+    uint32_t y;
+    k64[0] = k32;
+    k64[1] = k32;
+    for (y = 0u; y < h; y++) {
+        uint8_t *dp = dst;
+        const uint8_t *sp = src;
+        uint32_t q = w >> 2;
+        uint32_t rem = w & 3u;
+        if (q != 0u) {
+            __asm__ volatile(
+                "movq (%3), %%mm7\n\t"
+                "1:\n\t"
+                "movq (%1), %%mm0\n\t"
+                "movq %%mm0, %%mm1\n\t"
+                "pcmpeqw %%mm7, %%mm1\n\t"
+                "movq (%0), %%mm2\n\t"
+                "pand %%mm1, %%mm2\n\t"
+                "pandn %%mm0, %%mm1\n\t"
+                "por %%mm2, %%mm1\n\t"
+                "movq %%mm1, (%0)\n\t"
+                "addl $8, %0\n\t"
+                "addl $8, %1\n\t"
+                "decl %2\n\t"
+                "jnz 1b"
+                : "+r"(dp), "+r"(sp), "+r"(q)
+                : "r"(k64)
+                : "memory", "cc", "mm0", "mm1", "mm2", "mm7"
+            );
+        }
+        while (rem-- != 0u) {
+            uint16_t p = *(const uint16_t *)sp;
+            if (p != key) {
+                *(uint16_t *)dp = p;
+            }
+            sp += 2u;
+            dp += 2u;
+        }
+        dst += dpitch;
+        src += spitch;
+    }
+    __asm__ volatile("emms" ::: "memory");
+}
+
+static HX_TARGET_SSE1 void blt_ck_block_mmx_sys32(uint8_t *dst, uint32_t dpitch,
+                                                  const uint8_t *src, uint32_t spitch,
+                                                  uint32_t w, uint32_t h, uint32_t key) {
+    uint32_t k64[2] __attribute__((aligned(8)));
+    uint32_t y;
+    k64[0] = key;
+    k64[1] = key;
+    for (y = 0u; y < h; y++) {
+        uint8_t *dp = dst;
+        const uint8_t *sp = src;
+        uint32_t q = w >> 1;
+        uint32_t rem = w & 1u;
+        if (q != 0u) {
+            __asm__ volatile(
+                "movq (%3), %%mm7\n\t"
+                "1:\n\t"
+                "movq (%1), %%mm0\n\t"
+                "movq %%mm0, %%mm1\n\t"
+                "pcmpeqd %%mm7, %%mm1\n\t"
+                "movq (%0), %%mm2\n\t"
+                "pand %%mm1, %%mm2\n\t"
+                "pandn %%mm0, %%mm1\n\t"
+                "por %%mm2, %%mm1\n\t"
+                "movq %%mm1, (%0)\n\t"
+                "addl $8, %0\n\t"
+                "addl $8, %1\n\t"
+                "decl %2\n\t"
+                "jnz 1b"
+                : "+r"(dp), "+r"(sp), "+r"(q)
+                : "r"(k64)
+                : "memory", "cc", "mm0", "mm1", "mm2", "mm7"
+            );
+        }
+        if (rem != 0u) {
+            uint32_t p = *(const uint32_t *)sp;
+            if (p != key) {
+                *(uint32_t *)dp = p;
+            }
+        }
+        dst += dpitch;
+        src += spitch;
+    }
+    __asm__ volatile("emms" ::: "memory");
+}
+
+static HX_TARGET_SSE1 void blt_ck_block_mmx_vram8(uint8_t *dst, uint32_t dpitch,
+                                                  const uint8_t *src, uint32_t spitch,
+                                                  uint32_t w, uint32_t h, uint8_t key) {
+    uint32_t k32 = (uint32_t)key * 0x01010101u;
+    uint32_t k64[2] __attribute__((aligned(8)));
+    uint32_t y;
+    k64[0] = k32;
+    k64[1] = k32;
+    for (y = 0u; y < h; y++) {
+        uint8_t *dp = dst;
+        const uint8_t *sp = src;
+        uint32_t q = w >> 3;
+        uint32_t rem = w & 7u;
+        if (y + 1u < h && w >= 64u) {
+            blt_prefetch_row(src + spitch, w);
+        }
+        while (q-- != 0u) {
+            uint32_t mask;
+            __asm__ volatile(
+                "movq (%2), %%mm7\n\t"
+                "movq (%1), %%mm0\n\t"
+                "movq %%mm0, %%mm1\n\t"
+                "pcmpeqb %%mm7, %%mm1\n\t"
+                "pmovmskb %%mm1, %0\n\t"
+                "testl %0, %0\n\t"
+                "jnz 1f\n\t"
+                "movq %%mm0, (%3)\n\t"
+                "1:"
+                : "=r"(mask)
+                : "r"(sp), "r"(k64), "r"(dp)
+                : "memory", "cc", "mm0", "mm1", "mm7"
+            );
+            if (mask != 0u && mask != 0xFFu) {
+                if ((mask & 0x01u) == 0u) dp[0] = sp[0];
+                if ((mask & 0x02u) == 0u) dp[1] = sp[1];
+                if ((mask & 0x04u) == 0u) dp[2] = sp[2];
+                if ((mask & 0x08u) == 0u) dp[3] = sp[3];
+                if ((mask & 0x10u) == 0u) dp[4] = sp[4];
+                if ((mask & 0x20u) == 0u) dp[5] = sp[5];
+                if ((mask & 0x40u) == 0u) dp[6] = sp[6];
+                if ((mask & 0x80u) == 0u) dp[7] = sp[7];
+            }
+            dp += 8u;
+            sp += 8u;
+        }
+        while (rem-- != 0u) {
+            uint8_t p = *sp++;
+            if (p != key) {
+                *dp = p;
+            }
+            dp++;
+        }
+        dst += dpitch;
+        src += spitch;
+    }
+    __asm__ volatile("emms" ::: "memory");
+}
+
+static HX_TARGET_SSE1 void blt_ck_block_mmx_vram16(uint8_t *dst, uint32_t dpitch,
+                                                   const uint8_t *src, uint32_t spitch,
+                                                   uint32_t w, uint32_t h, uint16_t key) {
+    uint32_t k32 = (uint32_t)key | ((uint32_t)key << 16);
+    uint32_t k64[2] __attribute__((aligned(8)));
+    uint32_t y;
+    k64[0] = k32;
+    k64[1] = k32;
+    for (y = 0u; y < h; y++) {
+        uint16_t *dp = (uint16_t *)dst;
+        const uint16_t *sp = (const uint16_t *)src;
+        uint32_t q = w >> 2;
+        uint32_t rem = w & 3u;
+        if (y + 1u < h && (w << 1) >= 64u) {
+            blt_prefetch_row(src + spitch, w << 1);
+        }
+        while (q-- != 0u) {
+            uint32_t mask;
+            __asm__ volatile(
+                "movq (%2), %%mm7\n\t"
+                "movq (%1), %%mm0\n\t"
+                "movq %%mm0, %%mm1\n\t"
+                "pcmpeqw %%mm7, %%mm1\n\t"
+                "pmovmskb %%mm1, %0\n\t"
+                "testl %0, %0\n\t"
+                "jnz 1f\n\t"
+                "movq %%mm0, (%3)\n\t"
+                "1:"
+                : "=r"(mask)
+                : "r"(sp), "r"(k64), "r"(dp)
+                : "memory", "cc", "mm0", "mm1", "mm7"
+            );
+            if (mask != 0u && mask != 0xFFu) {
+                if ((mask & 0x01u) == 0u) dp[0] = sp[0];
+                if ((mask & 0x04u) == 0u) dp[1] = sp[1];
+                if ((mask & 0x10u) == 0u) dp[2] = sp[2];
+                if ((mask & 0x40u) == 0u) dp[3] = sp[3];
+            }
+            dp += 4u;
+            sp += 4u;
+        }
+        while (rem-- != 0u) {
+            uint16_t p = *sp++;
+            if (p != key) {
+                *dp = p;
+            }
+            dp++;
+        }
+        dst += dpitch;
+        src += spitch;
+    }
+    __asm__ volatile("emms" ::: "memory");
+}
+
+static HX_TARGET_SSE1 void blt_ck_block_mmx_vram32(uint8_t *dst, uint32_t dpitch,
+                                                   const uint8_t *src, uint32_t spitch,
+                                                   uint32_t w, uint32_t h, uint32_t key) {
+    uint32_t k64[2] __attribute__((aligned(8)));
+    uint32_t y;
+    k64[0] = key;
+    k64[1] = key;
+    for (y = 0u; y < h; y++) {
+        uint32_t *dp = (uint32_t *)dst;
+        const uint32_t *sp = (const uint32_t *)src;
+        uint32_t q = w >> 1;
+        uint32_t rem = w & 1u;
+        if (y + 1u < h && (w << 2) >= 64u) {
+            blt_prefetch_row(src + spitch, w << 2);
+        }
+        while (q-- != 0u) {
+            uint32_t mask;
+            __asm__ volatile(
+                "movq (%2), %%mm7\n\t"
+                "movq (%1), %%mm0\n\t"
+                "movq %%mm0, %%mm1\n\t"
+                "pcmpeqd %%mm7, %%mm1\n\t"
+                "pmovmskb %%mm1, %0\n\t"
+                "testl %0, %0\n\t"
+                "jnz 1f\n\t"
+                "movq %%mm0, (%3)\n\t"
+                "1:"
+                : "=r"(mask)
+                : "r"(sp), "r"(k64), "r"(dp)
+                : "memory", "cc", "mm0", "mm1", "mm7"
+            );
+            if (mask != 0u && mask != 0xFFu) {
+                if ((mask & 0x0Fu) == 0u) dp[0] = sp[0];
+                if ((mask & 0xF0u) == 0u) dp[1] = sp[1];
+            }
+            dp += 2u;
+            sp += 2u;
+        }
+        if (rem != 0u) {
+            uint32_t p = *sp;
+            if (p != key) {
+                *dp = p;
+            }
+        }
+        dst += dpitch;
+        src += spitch;
+    }
+    __asm__ volatile("emms" ::: "memory");
+}
+
+/* --------------------------------------------------------------------------
  * Main Blit Dispatcher
  * -------------------------------------------------------------------------- */
 
@@ -911,8 +1217,31 @@ static HX_NO_SSE uint32_t blt_exec_src(const HX_DD_BLT_PARAMS *p,
             h = (uint32_t)(cy1 - cy0);
             row_bytes = w * dbpp_bytes;
 
+            uint32_t src_is_vram = ((src->dwCaps & HX_DDSCAPS_VIDEOMEMORY) != 0u) ? 1u : 0u;
             dp = (uint8_t *)dst->lpSurface + (uint32_t)cy0 * dst->lPitch + (uint32_t)cx0 * dbpp_bytes;
             sp = (const uint8_t *)src->lpSurface + (uint32_t)sy0 * src->lPitch + (uint32_t)sx0 * sbpp_bytes;
+
+            if (g_ddraw_use_sse1 && use_sck && !use_dck && sck_lo == sck_hi && !src_is_vram && !same_surf) {
+                if (!dst_is_vram) {
+                    if (sbpp == 8u) {
+                        blt_ck_block_mmx_sys8(dp, dst->lPitch, sp, src->lPitch, w, h, (uint8_t)sck_lo);
+                    } else if (sbpp == 16u) {
+                        blt_ck_block_mmx_sys16(dp, dst->lPitch, sp, src->lPitch, w, h, (uint16_t)sck_lo);
+                    } else {
+                        blt_ck_block_mmx_sys32(dp, dst->lPitch, sp, src->lPitch, w, h, sck_lo);
+                    }
+                    continue;
+                } else {
+                    if (sbpp == 8u) {
+                        blt_ck_block_mmx_vram8(dp, dst->lPitch, sp, src->lPitch, w, h, (uint8_t)sck_lo);
+                    } else if (sbpp == 16u) {
+                        blt_ck_block_mmx_vram16(dp, dst->lPitch, sp, src->lPitch, w, h, (uint16_t)sck_lo);
+                    } else {
+                        blt_ck_block_mmx_vram32(dp, dst->lPitch, sp, src->lPitch, w, h, sck_lo);
+                    }
+                    continue;
+                }
+            }
 
             for (y = 0u; y < h; y++) {
                 if (g_ddraw_use_sse1 && y + 1u < h && row_bytes >= 64u) {

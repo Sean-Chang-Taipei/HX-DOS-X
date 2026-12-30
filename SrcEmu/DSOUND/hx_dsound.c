@@ -18,11 +18,25 @@ HX_NO_SSE static uint32_t HX_STDCALL ds_mixer_thread(void *param) {
         if (ds->stop_thread) {
             break;
         }
+        uint32_t mixed = 0u;
         for (uint32_t i = 0u; i < HX_DS_NUM_CHUNKS; i++) {
             HX_WAVEHDR *wh = &ds->chunks[i];
             if ((wh->dwFlags & HX_WHDR_DONE) && !ds->stop_thread) {
                 hx_ds_mix_chunk(ds, wh->lpData, wh->dwBufferLength);
                 (void)waveOutWrite(ds->hwo, wh, sizeof(HX_WAVEHDR));
+                mixed++;
+            }
+        }
+        if (mixed == 0u && !ds->stop_thread && ds->hwo) {
+            HX_MMTIME mmt;
+            mmt.wType = 4u; /* TIME_BYTES */
+            (void)waveOutGetPosition(ds->hwo, &mmt, (uint32_t)sizeof(mmt));
+            for (uint32_t i = 0u; i < HX_DS_NUM_CHUNKS; i++) {
+                HX_WAVEHDR *wh = &ds->chunks[i];
+                if ((wh->dwFlags & HX_WHDR_DONE) && !ds->stop_thread) {
+                    hx_ds_mix_chunk(ds, wh->lpData, wh->dwBufferLength);
+                    (void)waveOutWrite(ds->hwo, wh, sizeof(HX_WAVEHDR));
+                }
             }
         }
     }

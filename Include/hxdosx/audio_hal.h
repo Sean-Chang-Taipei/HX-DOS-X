@@ -60,6 +60,12 @@ typedef enum hx_audio_backend {
     HX_AUDIO_SB16    = 3  /* Legacy Sound Blaster 16/Pro fallback */
 } hx_audio_backend_t;
 
+typedef struct hx_gf1_dma_job {
+    uint32_t phys_src;
+    uint32_t dram_dst;
+    uint32_t byte_len;
+} hx_gf1_dma_job_t;
+
 typedef struct hx_audio_state {
     uint8_t            backend;
     uint8_t            initialized;
@@ -121,12 +127,11 @@ typedef struct hx_audio_state {
     uint32_t           gf1_base_r;
     uint32_t           gf1_stage_l;
     uint32_t           gf1_stage_r;
-    uint32_t           gf1_dma_dst_r;
-    uint32_t           gf1_dma_len_r;
+    hx_gf1_dma_job_t   gf1_dma_q[4];
     uint8_t            gf1_dma_busy;
-    uint8_t            gf1_dma_has_r;
+    uint8_t            gf1_dma_q_head;
+    uint8_t            gf1_dma_q_tail;
     uint8_t            gf1_dma_is16;
-    uint8_t            gf1_dma_pad;
 
     /* SB16 / SB Pro fallback configuration */
     uint16_t           sb_base;
@@ -200,6 +205,7 @@ HX_NO_SSE int32_t  hx_gf1_isr_drain_non_pcm(hx_audio_state_t *st);
 HX_NO_SSE void     hx_gf1_pcm_pause(hx_audio_state_t *st);
 HX_NO_SSE void     hx_gf1_pcm_continue(hx_audio_state_t *st);
 HX_NO_SSE void     hx_gf1_pcm_stop(hx_audio_state_t *st);
+HX_NO_SSE void     hx_gf1_pcm_poll_recover(hx_audio_state_t *st);
 HX_NO_SSE uint32_t hx_gf1_pcm_play_delta(hx_audio_state_t *st);
 
 /* hx_cs4231.c */

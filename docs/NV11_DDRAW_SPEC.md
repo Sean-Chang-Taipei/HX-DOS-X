@@ -223,7 +223,7 @@ Run `tools/hx_nvprobe/nvprobe.c` (`NVPROBE.EXE`) before writing Phase 3A/3B driv
 - Every test embeds a pure scalar reference renderer and computes `CRC32` over the destination surface (including VRAM readback):
   - **Phase 3A (SSE1 vs 386)** & **Phase 3B (NV11 Fill / 1:1 `ImageBlit`)**: must be **bit-exact** (`CRC32` identical, 0 pixel mismatch). Any mismatch prints the first failing `(x, y)` coordinate with expected vs actual color.
   - **Phase 3B bilinear `ScaledImage` (`0x77`)**: verify corner colors, gradient monotonicity, and max per-channel tolerance.
-  - **Phase 3C (`PVIDEO` Overlay)**: verify SSE1 `YV12→YUY2` packer `CRC32`, poll `BAR0+0x8700` to confirm HW double-buffer flip advances with VBlank, and render a magenta colorkey box with white crosshairs so overlay absence/presence is unmistakable.
+  - **Phase 3D (`PVIDEO` Overlay)**: verify SSE1 `YV12→YUY2` packer `CRC32`, poll `BAR0+0x8700` to confirm HW double-buffer flip advances with VBlank, and render a magenta colorkey box with white crosshairs so overlay absence/presence is unmistakable.
 
 ### 6.3 Same-Run A / B / C RDTSC Benchmark & Hardware FIFO Proof
 Using calibrated **501.1 MHz `RDTSC`**, each test compares three paths in the same run:
@@ -313,4 +313,33 @@ Captured from clean `D:\HXTEST\M3B_LOG.TXT` on real Pentium III 500MHz Katmai + 
   | `VRAM Solid Fill` | `49 MB/s` | `99 MB/s` | **`2,836 MB/s`** | **58×** / **28.6×** |
   | `VRAM → VRAM Stretch` (`256×256→800×600×32`) | `5 MB/s` | `5 MB/s` | **`1,570 MB/s`** | **314×** / **314×** |
   - Benchmark FIFO stress: `NV11_BENCH_FIFO_DWORDS=4490`, `FILL_OPS=256`, `BLIT_OPS=256`, `STRETCH_OPS=128`, `FAULT=0`.
+
+### 9.1 Phase 3B+ Hardware ColorKey (`NV04_CHROMA 0x57`) & `SHMUP2D` Real-Hardware Results
+
+Captured from clean `D:\HXTEST\M3B_LOG.TXT` and `D:\HXTEST\SHMUP_LO.TXT` on real Pentium III 500MHz Katmai + NVIDIA GeForce2 MX 64MB (`NV11`, `10DE:0110`) + Gravis UltraSound after applying the `SB16.DLL`/`DSOUND.DLL` GF1 IRQ self-heal and 4-slot wrapping async ISA DMA queue fixes:
+
+- **`M3B_LOG.TXT` Verification**:
+  - `M3B_HW_PROOF=PASS`, `M3B_HW_CK_PROOF=PASS`, `M3B_CRC=PASS`, `M3B_STRETCH=PASS`, `M3B_CK_CRC=PASS`, `M3B_VSYNC_AUDIO=PASS`, `M3B_TEST=PASS` (`FILL=3`, `BLIT=2`, `CK_BLIT=2`, `STRETCH=2`, `FIFO_DW=119`, `GET=162 == PUT=162`, `FAULT=0`).
+  - `VSYNC_FLIPS=40`, `HW_FLIPS=40`, `AVG_FLIP_US=16,575 µs`, `AUDIO_DELTA=131,072`, `AUDIO_BPS=196,375 B/s`.
+  - **`64×64×16` ColorKey Sprite Throughput**:
+    | Path | Throughput | Speedup vs 386 / MMX |
+    | :--- | :---: | :---: |
+    | `386 SYS→SYS` | `12,013 sprites/s` | 1.00× |
+    | `Katmai MMX SYS→SYS` | `19,773 sprites/s` | **1.65×** |
+    | `MMX+pmovmskb SYS→VRAM` | `4,939 sprites/s` | (vs `4,396` 386) |
+    | **`NV11 HW VRAM→VRAM` (`0x57`)** | **`133,340 sprites/s`** (`8,000/8,000 ck_ops`, `FAULT=0`) | **11.1×** / **6.74×** |
+
+- **`SHMUP_LO.TXT` Real-Hardware Results (`640×480×16bpp`, 120 frames/stage, concurrent 44.1 kHz GUS audio)**:
+  - `SHMUP_QPF=501,147,600 Hz`, `SHMUP_AUDIO=1`, `SHMUP2D_BENCH=PASS`, **9 / 9 stages full speed, 0 `+67 ms` PIO wrap spikes, `FAULT=0`**:
+    | Mode | Sprites | `AVG_FPS` | `AVG_RENDER` | `P99_RENDER` | `MAX_FPS_EST` | `NV11_CK_OPS` |
+    | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+    | `SYS-386` | 100 | `29.4` | `19.10 ms` | `20.62 ms` | `52` | `0` |
+    | `SYS-386` | 300 | `29.8` | `20.65 ms` | `22.03 ms` | `48` | `0` |
+    | `SYS-MMX` | 100 | **`59.1`** | `10.65 ms` | `11.30 ms` | `93` | `0` |
+    | `SYS-MMX` | 300 | **`58.6`** | `11.96 ms` | `12.76 ms` | `83` | `0` |
+    | `SYS-MMX` | 600 | **`57.7`** | `13.62 ms` | `14.43 ms` | `73` | `0` |
+    | `NV11-HW` | 100 | **`58.9`** | **`0.99 ms`** | `1.13 ms` | `1,012` | `12,000` |
+    | `NV11-HW` | 300 | **`58.9`** | **`1.17 ms`** | `1.33 ms` | `856` | `36,000` |
+    | `NV11-HW` | 600 | **`59.3`** | **`1.82 ms`** | `2.02 ms` | `550` | `72,000` |
+    | `NV11-HW` | 1000 | **`58.4`** | **`2.76 ms`** | `2.97 ms` | `361` | `120,000` |
 

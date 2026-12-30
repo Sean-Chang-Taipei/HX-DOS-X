@@ -31,12 +31,20 @@
 #define NV_PATTERN_COLOR_0             0x00004310u
 
 #define NV_CLIP_POINT                  0x00006300u
-#define NV_LINE_FORMAT                 0x00008300u
-#define NV_LINE_FORMAT_DEPTH8          0x00000003u
-#define NV_LINE_FORMAT_DEPTH16         0x00000001u
-#define NV_LINE_FORMAT_DEPTH24         0x00000003u
+#define NV_CHROMA_FORMAT               0x00008300u
+#define NV_CHROMA_FORMAT_DEPTH8        0x00000003u
+#define NV_CHROMA_FORMAT_DEPTH16       0x00000001u
+#define NV_CHROMA_FORMAT_DEPTH24       0x00000003u
+#define NV_CHROMA_COLOR                0x00008304u
 
+#define NV_BLIT_SET_OBJECT             0x0000A000u
 #define NV_BLIT_POINT_SRC              0x0000A300u
+#define NV_OBJ_HANDLE_BLIT_OPAQUE      0x80000015u
+#define NV_OBJ_HANDLE_BLIT_CHROMA      0x80000018u
+
+extern uint32_t HX_STDCALL GetEnvironmentVariableA(const char *lpName,
+                                                   char *lpBuffer,
+                                                   uint32_t nSize);
 
 #define NV_RECT_FORMAT                 0x0000C300u
 #define NV_RECT_FORMAT_DEPTH8          0x00000003u
@@ -95,12 +103,16 @@ static uint32_t g_dma_current = 0u;
 static uint32_t g_dma_free    = 0u;
 
 /* Cached 2D surface state to avoid redundant pushbuffer writes */
-static uint32_t g_cached_bpp       = 0u;
-static uint32_t g_cached_src_pitch = 0u;
-static uint32_t g_cached_dst_pitch = 0u;
-static uint32_t g_cached_src_off   = 0xFFFFFFFFu;
-static uint32_t g_cached_dst_off   = 0xFFFFFFFFu;
-static uint32_t g_cached_rop       = 0xFFFFFFFFu;
+static uint32_t g_allow_hw_ck       = 1u;
+static uint32_t g_cached_bpp        = 0u;
+static uint32_t g_cached_src_pitch  = 0u;
+static uint32_t g_cached_dst_pitch  = 0u;
+static uint32_t g_cached_src_off    = 0xFFFFFFFFu;
+static uint32_t g_cached_dst_off    = 0xFFFFFFFFu;
+static uint32_t g_cached_rop        = 0xFFFFFFFFu;
+static uint32_t g_cached_blit_ck    = 0u;
+static uint32_t g_cached_chroma_bpp = 0u;
+static uint32_t g_cached_chroma_val = 0xFFFFFFFFu;
 
 /* Offscreen VRAM allocator (works on both NV11 and generic VESA LFB) */
 static uint32_t       g_heap_start = 0u;
@@ -407,12 +419,6 @@ static HX_NO_SSE uint32_t nv11_bpp_to_pat_fmt(uint32_t bpp) {
     return NV_PATTERN_FORMAT_DEPTH24;
 }
 
-static HX_NO_SSE uint32_t nv11_bpp_to_line_fmt(uint32_t bpp) {
-    if (bpp == 8u)  return NV_LINE_FORMAT_DEPTH8;
-    if (bpp == 16u) return NV_LINE_FORMAT_DEPTH16;
-    return NV_LINE_FORMAT_DEPTH24;
-}
-
 static HX_NO_SSE void nv11_bind_surfaces(uint32_t bpp,
                                          uint32_t src_pitch,
                                          uint32_t dst_pitch,
@@ -437,8 +443,6 @@ static HX_NO_SSE void nv11_bind_surfaces(uint32_t bpp,
         nv11_dma_next(nv11_bpp_to_pat_fmt(bpp));
         if (!nv11_dma_start(NV_RECT_FORMAT, 1u)) return;
         nv11_dma_next(nv11_bpp_to_rect_fmt(bpp));
-        if (!nv11_dma_start(NV_LINE_FORMAT, 1u)) return;
-        nv11_dma_next(nv11_bpp_to_line_fmt(bpp));
     }
 
     g_cached_bpp       = bpp;
@@ -492,6 +496,9 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     g_pramin[0x000Du] = 0x80011207u;
     g_pramin[0x000Eu] = 0x80000017u;
     g_pramin[0x000Fu] = 0x80011208u;
+    /* RAMHT slot 8: (0x80000018 ^ (0x80000018 >> 27)) & 0x1FF == 8 */
+    g_pramin[0x0010u] = NV_OBJ_HANDLE_BLIT_CHROMA;
+    g_pramin[0x0011u] = 0x8001120Au;
 
     g_pramin[0x0800u] = 0x00003000u;
     g_pramin[0x0801u] = fb_map - 1u;
@@ -518,7 +525,7 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     g_pramin[0x0812u] = 0x00000000u;
     g_pramin[0x0813u] = 0x00000000u;
 
-    g_pramin[0x0814u] = 0x0100A05Cu; /* NV04_RENDER_SOLID_LINE */
+    g_pramin[0x0814u] = 0x01008057u; /* NV04_CHROMA (replaces unused SOLID_LINE) */
     g_pramin[0x0815u] = 0x00000000u;
     g_pramin[0x0816u] = 0x00000000u;
     g_pramin[0x0817u] = 0x00000000u;
@@ -542,6 +549,12 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     g_pramin[0x0825u] = 0x00007FFFu;
     g_pramin[0x0826u] = fb_usable | 0x00000002u;
     g_pramin[0x0827u] = 0x00000002u;
+
+    /* ImageBlit with CHROMA_ENABLE (bit 12 = 0x1000), instance 0x120A */
+    g_pramin[0x0828u] = (is_nv10 ? 0x0100805Fu : 0x0100809Fu) | 0x00001000u;
+    g_pramin[0x0829u] = 0x00000000u;
+    g_pramin[0x082Au] = 0x12001200u;
+    g_pramin[0x082Bu] = 0x00000000u;
 
     /* PGRAPH init (nv_hw.c NV_ARCH_10) */
     g_pgraph[0x0080u / 4u] = 0xFFFFFFFFu;
@@ -632,12 +645,15 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     g_dma_current = 16u + NV_DMA_SKIPS;
     g_dma_free    = NV_DMA_MAX_DWORDS - g_dma_current;
 
-    g_cached_bpp       = 0u;
-    g_cached_src_pitch = 0u;
-    g_cached_dst_pitch = 0u;
-    g_cached_src_off   = 0xFFFFFFFFu;
-    g_cached_dst_off   = 0xFFFFFFFFu;
-    g_cached_rop       = 0xFFFFFFFFu;
+    g_cached_bpp        = 0u;
+    g_cached_src_pitch  = 0u;
+    g_cached_dst_pitch  = 0u;
+    g_cached_src_off    = 0xFFFFFFFFu;
+    g_cached_dst_off    = 0xFFFFFFFFu;
+    g_cached_rop        = 0xFFFFFFFFu;
+    g_cached_blit_ck    = 0u;
+    g_cached_chroma_bpp = 0u;
+    g_cached_chroma_val = 0xFFFFFFFFu;
 
     g_stats.active = 1u;
 
@@ -666,7 +682,17 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
  * -------------------------------------------------------------------------- */
 
 HX_STDCALL HX_NO_SSE void hx_nv11_init(uint32_t allow_hw) {
+    char buf[16];
+    uint32_t n;
+
     g_allow_hw = allow_hw ? 1u : 0u;
+    g_allow_hw_ck = 1u;
+    buf[0] = '\0';
+    n = GetEnvironmentVariableA("HX_NV11_CK", buf, (uint32_t)sizeof(buf));
+    if (n > 0u && n < (uint32_t)sizeof(buf) && buf[0] == '0' && buf[1] == '\0') {
+        g_allow_hw_ck = 0u;
+    }
+
     if (g_allow_hw) {
         nv11_probe_pci_and_map();
     } else if (!g_probed) {
@@ -960,12 +986,11 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
         return g_stats.faulted ? 0u : 1u;
     }
 
-    /* Source-based HW blits require VRAM source and no ColorKey */
+    /* Source-based HW blits require VRAM source and no DstColorKey */
     if (!p->src || !p->src->lpSurface) {
         return 0u;
     }
-    if ((p->dwFlags & (HX_DDBLT_KEYSRC | HX_DDBLT_KEYSRCOVERRIDE |
-                       HX_DDBLT_KEYDEST | HX_DDBLT_KEYDESTOVERRIDE)) != 0u) {
+    if ((p->dwFlags & (HX_DDBLT_KEYDEST | HX_DDBLT_KEYDESTOVERRIDE)) != 0u) {
         return 0u;
     }
     {
@@ -974,6 +999,20 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
         uint32_t src_off;
         int32_t src_w, src_h, dst_w, dst_h;
         uint32_t is_stretch, is_conv;
+        uint32_t use_sck = 0u, sck_lo = 0u, sck_hi = 0u;
+
+        if ((p->dwFlags & HX_DDBLT_KEYSRCOVERRIDE) != 0u) {
+            use_sck = 1u;
+            sck_lo = p->dwOvrSrcCkLow;
+            sck_hi = p->dwOvrSrcCkHigh;
+        } else if ((p->dwFlags & HX_DDBLT_KEYSRC) != 0u) {
+            use_sck = 1u;
+            sck_lo = src->dwSrcCkLow;
+            sck_hi = src->dwSrcCkHigh;
+        }
+        if (use_sck && (!g_allow_hw_ck || sck_lo != sck_hi)) {
+            return 0u;
+        }
 
         if ((src->lPitch & 63u) != 0u || src->lPitch == 0u || src->lPitch > 0xFFFFu) {
             return 0u;
@@ -1006,10 +1045,35 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
         is_stretch = (dst_w != src_w || dst_h != src_h) ? 1u : 0u;
         is_conv    = (src->dwBpp != dst->dwBpp) ? 1u : 0u;
 
-        /* Case 2: 1:1 same-bpp VRAM->VRAM ImageBlit */
+        /* Case 2: 1:1 same-bpp VRAM->VRAM ImageBlit (opaque or single SrcColorKey) */
         if (!is_stretch && !is_conv) {
             uint32_t emitted = 0u;
             nv11_bind_surfaces(dst->dwBpp, src->lPitch, dst->lPitch, src_off, dst_off);
+            if (g_cached_blit_ck != use_sck) {
+                if (!nv11_dma_start(NV_BLIT_SET_OBJECT, 1u)) return 0u;
+                nv11_dma_next(use_sck ? NV_OBJ_HANDLE_BLIT_CHROMA : NV_OBJ_HANDLE_BLIT_OPAQUE);
+                g_cached_blit_ck = use_sck;
+            }
+            if (use_sck) {
+                uint32_t cfmt, cval;
+                if (dst->dwBpp == 16u) {
+                    cfmt = NV_CHROMA_FORMAT_DEPTH16;
+                    cval = 0xFFFF0000u | (sck_lo & 0xFFFFu);
+                } else if (dst->dwBpp == 32u) {
+                    cfmt = NV_CHROMA_FORMAT_DEPTH24;
+                    cval = 0xFF000000u | (sck_lo & 0x00FFFFFFu);
+                } else {
+                    cfmt = NV_CHROMA_FORMAT_DEPTH8;
+                    cval = 0xFF000000u | (sck_lo & 0xFFu);
+                }
+                if (g_cached_chroma_bpp != dst->dwBpp || g_cached_chroma_val != cval) {
+                    if (!nv11_dma_start(NV_CHROMA_FORMAT, 2u)) return 0u;
+                    nv11_dma_next(cfmt);
+                    nv11_dma_next(cval);
+                    g_cached_chroma_bpp = dst->dwBpp;
+                    g_cached_chroma_val = cval;
+                }
+            }
             if (g_cached_rop != 0xCCu) {
                 if (!nv11_dma_start(NV_ROP_SET, 1u)) return 0u;
                 nv11_dma_next(0xCCu);
@@ -1046,9 +1110,18 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
             }
             if (emitted) {
                 nv11_kickoff();
-                g_stats.hw_blit_ops++;
+                if (use_sck) {
+                    g_stats.hw_ck_blit_ops++;
+                } else {
+                    g_stats.hw_blit_ops++;
+                }
             }
             return g_stats.faulted ? 0u : 1u;
+        }
+
+        /* Case 3: Hardware ScaledImage (0x77) does not support SrcColorKey */
+        if (use_sck) {
+            return 0u;
         }
 
         /* Case 3: Hardware ScaledImage (0x77) for 16/32bpp VRAM->VRAM stretch/convert */

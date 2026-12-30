@@ -272,6 +272,7 @@ extern uint32_t HX_STDCALL waveOutPrepareHeader(void *hwo, HX_WAVEHDR *pwh, uint
 extern uint32_t HX_STDCALL waveOutUnprepareHeader(void *hwo, HX_WAVEHDR *pwh, uint32_t cbwh);
 extern uint32_t HX_STDCALL waveOutWrite(void *hwo, HX_WAVEHDR *pwh, uint32_t cbwh);
 extern uint32_t HX_STDCALL waveOutReset(void *hwo);
+extern uint32_t HX_STDCALL waveOutGetPosition(void *hwo, HX_MMTIME *pmmt, uint32_t cbmmt);
 
 /* Internal shared helpers */
 static inline int32_t hx_guid_eq(const hx_guid_t *a, const hx_guid_t *b) {
