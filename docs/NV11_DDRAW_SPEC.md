@@ -183,9 +183,13 @@ All new C modules compile via `hx_add_c_objects()` (`-m32 -march=pentium3 -msse 
   - `PCRTC[0x800/4]` page flip with VBlank sync; automatic fallback to Phase 3A when non-NV or in QEMU.
 - **Verification**: Real Pentium III `TEST_M3B.EXE` comparing CPU SSE1 vs NV11 HW blit/fill throughput, checking visual correctness and clean text-mode restoration.
 
-### Phase 3C — NV11 `PVIDEO` Hardware YUV Overlay
+### Phase 3C — Fixed-Mode 2D A/V Integration & Stability Gate
+- Single fixed `640×480×16` display mode per process run via CLI flags (`--mode 386|sse|nv11`, `--bgm pcm|midi|off`, `--settle <ms>`), eliminating mid-run uncached-VBIOS `INT 10h` switches.
+- **Verification**: Real Pentium III 20s soak (`SHMUP2D.EXE`) combining 2-layer parallax scrolling, 3 enemy AI types, AABB collision, keyboard polling, 11-voice 44.1 kHz PCM BGM + SFX pool, and optional GUS hardware wavetable MIDI (`MT32DEMO.MID`).
+
+### Phase 3D — NV11 `PVIDEO` Hardware YUV Overlay
 - Add `PVIDEO` overlay support (`YUY2`, `UYVY`, plus SSE1/MMX `YV12`/`I420` → `YUY2` pack) wired to `IDirectDraw::GetFourCCCodes` and `IDirectDrawSurface::UpdateOverlay` / `SetOverlayPosition` / `GetOverlayPosition`.
-- **Verification**: Real Pentium III `TEST_M3C.EXE` displaying animated YUV test patterns / scaling with hardware colorkey & tear-free double buffering.
+- **Verification**: Real Pentium III `TEST_M3D.EXE` displaying animated YUV test patterns / scaling with hardware colorkey & tear-free double buffering.
 
 ---
 
@@ -342,4 +346,23 @@ Captured from clean `D:\HXTEST\M3B_LOG.TXT` and `D:\HXTEST\SHMUP_LO.TXT` on real
     | `NV11-HW` | 300 | **`58.9`** | **`1.17 ms`** | `1.33 ms` | `856` | `36,000` |
     | `NV11-HW` | 600 | **`59.3`** | **`1.82 ms`** | `2.02 ms` | `550` | `72,000` |
     | `NV11-HW` | 1000 | **`58.4`** | **`2.76 ms`** | `2.97 ms` | `361` | `120,000` |
+
+### 9.2 Phase 3C Fixed-Mode 2D A/V Stability Gate Real-Hardware Results
+
+Captured from clean `D:\HXTEST\C3_*.TXT` on real Pentium III 500MHz Katmai + NVIDIA GeForce2 MX 64MB (`NV11`, `10DE:0110`) + Gravis UltraSound (`640×480×16`, 20s soak, zero mid-run `INT 10h`):
+
+| Log | Mode & Load | `AVG_FPS` | `AI+INP` (Avg / P99) | `RENDER` (Avg / P99) | `PEAK_VOICES` (Shot / Hit / Exp) | `AUDIO_HZ_EST` / `MIDI` | Result |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `C3_NV.TXT` | `NV11-HW` + `PCM`, 600 sprites | **`59.0`** | `77 / 111 µs` | **`1.98 / 2.63 ms`** | `8` (197 / 101 / 71) | **`44,326 Hz`** | **PASS** (`771,386` CK ops, `FAULT=0`) |
+| `C3_SSE.TXT` | `SYS-SSE` + `PCM`, 600 sprites | **`59.7`** | `135 / 163 µs` | `14.05 / 15.19 ms` | `8` (200 / 103 / 71) | **`44,306 Hz`** | **PASS** (`FAULT=0`) |
+| `C3_386.TXT` | `SYS-386` + `PCM`, 300 sprites | **`29.8`** | `142 / 181 µs` | `20.98 / 22.55 ms` | `7` (100 / 56 / 52) | **`44,270 Hz`** | **PASS** (`FAULT=0`) |
+| `C3_MD.TXT` | `NV11-HW` + `MIDI`, 600 sprites | `46.2`* | `4819 / 1395 µs` | **`2.00 / 2.63 ms`** | `7` (155 / 83 / 57) | **`514` MIDI events** | **PASS** (`605,572` CK ops, `FAULT=0`) |
+
+*\*Opening 3.83s stall in `C3_MD.TXT` came from on-demand CF `.PAT` loading during first Note On; resolved in the same milestone by adding silent pre-load (`hx_gus_pat_preload()` via `0xC0`/`0xA9`) plus a silent `--settle` display-sync window prior to audio playback.*
+
+- **Root-Cause Concurrency & Audio Balance Fixes**:
+  - `DKRNL32` (`THREAD.ASM`/`EVENT.ASM`): guard `SwitchToThread()` against `EFLAGS.IF == 0` so hardware ISRs / `CLI` critical sections never switch threads before `EOI`/`IRETD`.
+  - `SB16` (`hx_gus_pat.c`/`hx_gus_midi.c`/`hx_gus_mt32.c`): 64-byte DMA/IRQ-safe `.PAT` upload bursts, `CLI`-protected slot refcount/LRU eviction, and silent pre-loading via `0xC0` / Ch 10 `0xA0`.
+  - `WINMM` (`TIME.ASM`/`MIDIOUT.ASM`): preserve `TIMEOBJ.fuEvent` across `lpProc` (eliminates UAF), serialize `_midithreadproc` with `g_csMM`, and drain short SysEx (`<= 64 B`) synchronously without spawning periodic timers.
+  - `SHMUP2D` (`tools/hx_shmup2d/shmup2d.c`): `-11 dB` PCM BGM headroom, narrowed `±1600` stereo pan, boosted SFX levels, silent `--settle` window after Frame 0 `Flip()`, and SMF `.PAT` pre-scan (`PRELOAD_MS=498`, QEMU `MAX_FRAME_US` `449 ms → 29.6 ms`, `DROPPED_22MS=0`).
 

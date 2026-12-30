@@ -100,6 +100,7 @@ _timethreadproc proc public uses ebx hTimer:DWORD
 		mov ebx, ecx
 		mov edx, [ebx].TIMEOBJ.lpProc
 		mov ecx, [ebx].TIMEOBJ.fuEvent
+		push ecx		;save fuEvent in case lpProc frees TIMEOBJ via timeKillEvent
 		.if (ecx & TIME_CALLBACK_EVENT_SET)
 			@strace <"timethreadproc: calling SetEvent()">
 			invoke SetEvent, edx
@@ -110,7 +111,8 @@ _timethreadproc proc public uses ebx hTimer:DWORD
 			@strace <"timethreadproc: calling timer proc">
 			invoke [ebx].TIMEOBJ.lpProc, ebx, 0, [ebx].TIMEOBJ.dwUser, 0, 0
 		.endif
-		.if (!([ebx].TIMEOBJ.fuEvent & TIME_PERIODIC))
+		pop ecx
+		.if (!(ecx & TIME_PERIODIC))
 			@strace <"timethreadproc: timer not periodic, disabling">
 			invoke DeleteFromList, ebx
 			.if ([ebx].TIMEOBJ.hTimer)

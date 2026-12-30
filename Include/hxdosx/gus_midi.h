@@ -156,6 +156,11 @@ extern uint32_t HX_STDCALL GetFileSize(void *hFile, uint32_t *lpFileSizeHigh);
 
 /* hx_gus_pat.c */
 HX_NO_SSE void                 hx_gus_pat_init(hx_audio_state_t *st);
+HX_NO_SSE void                 hx_gus_pat_preload(hx_audio_state_t *st,
+                                                  uint8_t prog,
+                                                  uint8_t note,
+                                                  uint8_t is_drum,
+                                                  uint8_t is_mt32);
 HX_NO_SSE void                 hx_gus_pat_release_slot(hx_gus_patch_slot_t *slot);
 HX_NO_SSE int32_t              hx_gus_pat_has_mt32_cfg(void);
 HX_NO_SSE uint8_t              hx_gus_pat_builtin_for_gm(uint8_t gm_prog, uint8_t is_drum);

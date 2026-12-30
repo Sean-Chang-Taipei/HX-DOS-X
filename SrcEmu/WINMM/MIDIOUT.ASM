@@ -283,22 +283,17 @@ else
 _midithreadproc proc public uses ebx esi
 endif
 
+local	dwKillTimer:dword
+
 		@strace <"midicallbackA(", uID, ", ", dw1, ", ", dwUser, ")=", eax>
+		mov dwKillTimer, 0
+		invoke EnterCriticalSection, addr g_csMM
 		mov ebx, g_hmo
 		.if (!ebx)
 			xor ecx, ecx
 			xchg ecx, g_hMOTimer
-			.if (ecx)
-ife ?USEMMTIMER
-				push ecx
-				invoke CancelWaitableTimer, ecx
-				pop eax
-				invoke CloseHandle, eax
-else
-				invoke timeKillEvent, ecx
-endif
-			.endif
-			ret
+			mov dwKillTimer, ecx
+			jmp mtp_unlock
 		.endif
 		mov esi, [ebx].MIDIOBJ.pMidiHdr
 		.if (esi)
@@ -325,6 +320,12 @@ endif
 		.else
 			xor ecx, ecx
 			xchg ecx, g_hMOTimer
+			mov dwKillTimer, ecx
+		.endif
+mtp_unlock:
+		invoke LeaveCriticalSection, addr g_csMM
+		mov ecx, dwKillTimer
+		.if (ecx)
 ife ?USEMMTIMER
 			push ecx
 			invoke CancelWaitableTimer, ecx
@@ -363,6 +364,7 @@ _midiQueueHdr endp
 midiOutLongMsg proc public uses ebx hmo:DWORD, pMidiHdr:LPMIDIHDR, cbMidiOutHdr:dword
 
 local	filetime:FILETIME
+local	bNeedTimer:dword
 
 		mov ebx, hmo
 		.if (ebx && (ebx == g_hmo))
@@ -372,9 +374,13 @@ local	filetime:FILETIME
 				invoke g_MidiProcs.pWriteCmd
 			.endif
 			invoke _midiQueueHdr, pMidiHdr, cbMidiOutHdr
-			mov eax, 1
-			.if (!g_hMOTimer)
-				invoke EnterCriticalSection, addr g_csMM
+			; Drain first chunk synchronously under g_csMM; short SysEx (<=64B)
+			; completes immediately without spawning a periodic timer.
+			invoke _midithreadproc, 0, 0, ebx, 0, 0
+
+			mov bNeedTimer, 0
+			invoke EnterCriticalSection, addr g_csMM
+			.if ([ebx].MIDIOBJ.pMidiHdr)
 				.if (!g_hMOTimer)
 if ?USEMMTIMER
 					invoke timeSetEvent, ?DELAY, 0, offset _midithreadproc, ebx, TIME_PERIODIC or TIME_CALLBACK_FUNCTION
@@ -394,14 +400,16 @@ else
 					.endif
 endif
 				.endif
-				invoke LeaveCriticalSection, addr g_csMM
 				.if (!g_hMOTimer)
+					invoke LeaveCriticalSection, addr g_csMM
 					mov eax, MMSYSERR_NOMEM
 					jmp exit
 				.endif
+				mov bNeedTimer, 1
 			.endif
-			
-			.if (!(g_bInit & FMO_THREAD))
+			invoke LeaveCriticalSection, addr g_csMM
+
+			.if (bNeedTimer && (!(g_bInit & FMO_THREAD)))
 				or g_bInit, FMO_THREAD
 				invoke StartMMThread
 				.if (!eax)
@@ -409,10 +417,6 @@ endif
 					jmp exit
 				.endif
 			.endif
-if 1
-			invoke _midithreadproc, g_hMOTimer, 0, ebx, 0, 0
-;			 invoke Sleep,0
-endif
 			mov eax, MMSYSERR_NOERROR
 		.else
 			mov eax, MMSYSERR_INVALHANDLE

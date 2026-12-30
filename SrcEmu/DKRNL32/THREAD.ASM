@@ -1794,6 +1794,10 @@ SwitchToThread proc public
 	xor eax, eax
 	test [g_bDispatchFlags], FTI_INIT
 	jz exit
+	pushfd
+	pop edx
+	test edx, 200h		;never switch threads when IF=0 (hardware ISR or CLI section)
+	jz exit
 	call calldispatch3
 	inc eax
 exit:

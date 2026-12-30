@@ -114,7 +114,7 @@ if ?EVENTOPT
  endif
 	call [g_dwBoostProc]
 @@:
-	invoke SwitchToThread	;added for v3.5
+	invoke SwitchToThread	;added for v3.5 (no-op when IF=0 in ISR/CLI)
 idle:
 endif
 done:

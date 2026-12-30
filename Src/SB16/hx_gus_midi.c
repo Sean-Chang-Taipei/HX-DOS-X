@@ -520,6 +520,11 @@ HX_NO_SSE void hx_gus_midi_synth_short(uint8_t status, uint8_t data1, uint8_t da
                              mt32_level_scale, mt32_pan_override);
             }
             break;
+        case 0xA0u: /* Polyphonic Key Pressure (pressure=0 on Ch 10 silently pre-loads drum .PAT) */
+            if (ch == 9u && data2 == 0u) {
+                hx_gus_pat_preload(st, 0u, data1, 1u, is_mt32);
+            }
+            break;
         case 0xB0u: /* Control Change */
             switch (data1) {
                 case 6u: /* Data Entry MSB (RPN 0,0 = Pitch Bend Sensitivity) */
@@ -588,6 +593,9 @@ HX_NO_SSE void hx_gus_midi_synth_short(uint8_t status, uint8_t data1, uint8_t da
             break;
         case 0xC0u: /* Program Change */
             g_chans[ch].program = data1;
+            if (ch != 9u) {
+                hx_gus_pat_preload(st, data1, 0u, 0u, is_mt32);
+            }
             break;
         case 0xE0u: /* Pitch Bend */
             g_chans[ch].pitch_bend = (uint16_t)(((uint16_t)data2 << 7) | (uint16_t)data1);

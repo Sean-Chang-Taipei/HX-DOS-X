@@ -399,7 +399,7 @@ HX_NO_SSE void hx_gus_mt32_process_short(uint8_t status, uint8_t data1, uint8_t 
 
         uint8_t is_rhythm = (p == 8u) ? 1u : 0u;
         uint8_t eff_status = is_rhythm ? (uint8_t)(msg | 9u) : status;
-        uint8_t eff_d1 = (is_rhythm && (msg == 0x80u || msg == 0x90u)) ? hx_gus_mt32_map_drum(d1) : d1;
+        uint8_t eff_d1 = (is_rhythm && (msg == 0x80u || msg == 0x90u || msg == 0xA0u)) ? hx_gus_mt32_map_drum(d1) : d1;
         uint8_t lvl = (uint8_t)(((uint32_t)g_parts[p].output_level * 127u) / 100u);
         hx_gus_midi_synth_short(eff_status, eff_d1, d2, 1u,
                                 g_parts[p].builtin_override,
@@ -409,7 +409,7 @@ HX_NO_SSE void hx_gus_mt32_process_short(uint8_t status, uint8_t data1, uint8_t 
     }
 
     if (!matched && !g_chan_map_custom) {
-        uint8_t eff_d1 = (ch == 9u && (msg == 0x80u || msg == 0x90u)) ? hx_gus_mt32_map_drum(d1) : d1;
+        uint8_t eff_d1 = (ch == 9u && (msg == 0x80u || msg == 0x90u || msg == 0xA0u)) ? hx_gus_mt32_map_drum(d1) : d1;
         hx_gus_midi_synth_short(status, eff_d1, d2, 1u, -1, 0u, 127u, -1);
     }
 }

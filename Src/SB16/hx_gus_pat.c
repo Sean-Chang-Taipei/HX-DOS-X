@@ -378,6 +378,7 @@ HX_NO_SSE static int32_t pat_find_gap_in_bank(uint8_t bank, uint32_t need_bytes,
 
 /* Evict oldest unused non-builtin slot (optionally restricted to one bank) */
 HX_NO_SSE static int32_t pat_evict_lru(int32_t bank_filter) {
+    uint32_t eflags = hx_irq_save_cli();
     int32_t  victim = -1;
     uint32_t best_tick = 0xFFFFFFFFu;
     for (uint32_t s = 0u; s < HX_GUS_MAX_PATCH_SLOTS; s++) {
@@ -388,10 +389,14 @@ HX_NO_SSE static int32_t pat_evict_lru(int32_t bank_filter) {
             victim = (int32_t)s;
         }
     }
-    if (victim < 0) return 0;
+    if (victim < 0) {
+        hx_irq_restore(eflags);
+        return 0;
+    }
     g_slots[victim].loaded = 0u;
     g_slots[victim].num_waves = 0u;
     g_slots[victim].dram_alloc = 0u;
+    hx_irq_restore(eflags);
     return 1;
 }
 
@@ -433,16 +438,86 @@ HX_NO_SSE static int32_t pat_alloc_slot_idx(void) {
     return -1;
 }
 
-HX_NO_SSE static void pat_poke_s16(uint16_t base, uint32_t addr20, int16_t sample) {
+#define PAT_PIO_BURST 64u
+
+/*
+ * Upload bytes into GF1 DRAM in 64-byte bursts without clobbering GF1_REG_SELECT
+ * or colliding with active async GF1 DRAM DMA (IRQ 5/7).
+ */
+HX_NO_SSE static void pat_gf1_poke_chunk_safe(hx_audio_state_t *st,
+                                              uint32_t dram_addr,
+                                              const uint8_t *buf,
+                                              uint32_t len) {
+    uint16_t base = st->gus_base;
+    uint32_t off = 0u;
+
+    while (off < len) {
+        uint32_t burst = len - off;
+        if (burst > PAT_PIO_BURST) burst = PAT_PIO_BURST;
+
+        if (st->backend == HX_AUDIO_GUS_GF1 && st->prepared) {
+            uint8_t wrote = 0u;
+            for (uint32_t retry = 0u; retry < 8u; retry++) {
+                for (uint32_t spin = 0u; spin < 20000u; spin++) {
+                    if (*(volatile uint8_t *)&st->gf1_dma_busy == 0u) {
+                        break;
+                    }
+                    hx_io_wait();
+                }
+                uint32_t eflags = hx_irq_save_cli();
+                if (st->gf1_dma_busy == 0u) {
+                    for (uint32_t i = 0u; i < burst; i++) {
+                        hx_gf1_poke(base, dram_addr + off + i, buf[off + i]);
+                    }
+                    hx_irq_restore(eflags);
+                    wrote = 1u;
+                    break;
+                }
+                hx_irq_restore(eflags);
+            }
+            if (!wrote) {
+                uint32_t eflags = hx_irq_save_cli();
+                hx_gf1_pcm_poll_recover(st);
+                if (st->gf1_dma_busy == 0u) {
+                    for (uint32_t i = 0u; i < burst; i++) {
+                        hx_gf1_poke(base, dram_addr + off + i, buf[off + i]);
+                    }
+                    hx_irq_restore(eflags);
+                } else {
+                    hx_irq_restore(eflags);
+                    for (uint32_t spin = 0u; spin < 20000u; spin++) {
+                        if (*(volatile uint8_t *)&st->gf1_dma_busy == 0u) {
+                            break;
+                        }
+                        hx_io_wait();
+                    }
+                    eflags = hx_irq_save_cli();
+                    for (uint32_t i = 0u; i < burst; i++) {
+                        hx_gf1_poke(base, dram_addr + off + i, buf[off + i]);
+                    }
+                    hx_irq_restore(eflags);
+                }
+            }
+        } else {
+            uint32_t eflags = hx_irq_save_cli();
+            for (uint32_t i = 0u; i < burst; i++) {
+                hx_gf1_poke(base, dram_addr + off + i, buf[off + i]);
+            }
+            hx_irq_restore(eflags);
+        }
+
+        off += burst;
+    }
+}
+
+HX_NO_SSE static void pat_buf_put_s16(uint8_t *dst, uint32_t byte_off, int16_t sample) {
     uint16_t u = (uint16_t)sample;
-    hx_gf1_poke(base, addr20, (uint8_t)(u & 0xFFu));
-    hx_gf1_poke(base, addr20 + 1u, (uint8_t)((u >> 8) & 0xFFu));
+    dst[byte_off]      = (uint8_t)(u & 0xFFu);
+    dst[byte_off + 1u] = (uint8_t)((u >> 8) & 0xFFu);
 }
 
 /* Upload 5 compact built-in 16-bit waveforms (<3 KB total, never evicted) */
 HX_NO_SSE static void pat_upload_builtins(hx_audio_state_t *st) {
-    uint16_t base = st->gus_base;
-
     for (uint8_t id = 0u; id < HX_BUILTIN_COUNT; id++) {
         int32_t idx = pat_alloc_slot_idx();
         if (idx < 0) return;
@@ -465,9 +540,9 @@ HX_NO_SSE static void pat_upload_builtins(hx_audio_state_t *st) {
                 int32_t amp = (int32_t)((nsamp - i) * 28u); /* linear decay */
                 int16_t s = (int16_t)((lfsr & 1u) ? amp : -amp);
                 if (i == 0u) first_s = s;
-                pat_poke_s16(base, addr + i * 2u, s);
+                pat_buf_put_s16(g_io_buf, i * 2u, s);
             }
-            pat_poke_s16(base, addr + data_bytes, 0);
+            pat_buf_put_s16(g_io_buf, data_bytes, 0);
         } else {
             for (uint32_t i = 0u; i < nsamp; i++) {
                 int32_t s = 0;
@@ -494,11 +569,12 @@ HX_NO_SSE static void pat_upload_builtins(hx_audio_state_t *st) {
                 if (s > 32767) s = 32767;
                 if (s < -32768) s = -32768;
                 if (i == 0u) first_s = (int16_t)s;
-                pat_poke_s16(base, addr + i * 2u, (int16_t)s);
+                pat_buf_put_s16(g_io_buf, i * 2u, (int16_t)s);
             }
             /* Wrap guard equals sample 0 for seamless GF1 interpolation */
-            pat_poke_s16(base, addr + data_bytes, first_s);
+            pat_buf_put_s16(g_io_buf, data_bytes, first_s);
         }
+        pat_gf1_poke_chunk_safe(st, addr, g_io_buf, data_bytes + 2u);
 
         hx_gus_patch_slot_t *slot = &g_slots[idx];
         pat_zero(slot, sizeof(*slot));
@@ -636,7 +712,6 @@ HX_NO_SSE static hx_gus_patch_slot_t *pat_load_file(hx_audio_state_t *st,
     slot->dram_alloc = total_alloc;
     slot->last_use   = ++g_use_tick;
 
-    uint16_t gus_base = st->gus_base;
     uint32_t cursor = base_addr;
 
     for (uint8_t i = 0u; i < nsamples; i++) {
@@ -658,37 +733,39 @@ HX_NO_SSE static hx_gus_patch_slot_t *pat_load_file(hx_audio_state_t *st,
             if (chunk == 0u) break;
             if (!ReadFile(hf, g_io_buf, chunk, &nread, HX_NULL) || nread == 0u) break;
 
+            uint32_t out_len = 0u;
             if (downconv[i]) {
-                /* 16-bit LE -> 8-bit signed high byte */
+                /* 16-bit LE -> 8-bit signed high byte (in-place compact) */
                 for (uint32_t k = 0u; k + 1u < nread; k += 2u) {
                     uint8_t hi = g_io_buf[k + 1u];
                     if (is_unsig) hi ^= 0x80u;
-                    hx_gf1_poke(gus_base, w_start + written, hi);
-                    written++;
+                    g_io_buf[out_len++] = hi;
                 }
             } else if (dst_16) {
-                for (uint32_t k = 0u; k + 1u < nread; k += 2u) {
-                    uint8_t lo = g_io_buf[k];
-                    uint8_t hi = g_io_buf[k + 1u];
-                    if (is_unsig) hi ^= 0x80u;
-                    hx_gf1_poke(gus_base, w_start + written, lo);
-                    hx_gf1_poke(gus_base, w_start + written + 1u, hi);
-                    written += 2u;
+                out_len = nread & ~1u;
+                if (is_unsig) {
+                    for (uint32_t k = 0u; k + 1u < out_len; k += 2u) {
+                        g_io_buf[k + 1u] ^= 0x80u;
+                    }
                 }
             } else {
-                for (uint32_t k = 0u; k < nread; k++) {
-                    uint8_t s = g_io_buf[k];
-                    if (is_unsig) s ^= 0x80u;
-                    hx_gf1_poke(gus_base, w_start + written, s);
-                    written++;
+                out_len = nread;
+                if (is_unsig) {
+                    for (uint32_t k = 0u; k < out_len; k++) {
+                        g_io_buf[k] ^= 0x80u;
+                    }
                 }
+            }
+            if (out_len > 0u) {
+                pat_gf1_poke_chunk_safe(st, w_start + written, g_io_buf, out_len);
+                written += out_len;
             }
             rem -= nread;
         }
 
         /* 2-byte zero guard */
-        hx_gf1_poke(gus_base, w_start + written, 0u);
-        hx_gf1_poke(gus_base, w_start + written + 1u, 0u);
+        static const uint8_t zero2[2] = { 0u, 0u };
+        pat_gf1_poke_chunk_safe(st, w_start + written, zero2, 2u);
 
         uint32_t lp_s = (meta[i].start_loop > 0) ? (uint32_t)meta[i].start_loop : 0u;
         uint32_t lp_e = (meta[i].end_loop > 0) ? (uint32_t)meta[i].end_loop : file_wsize;
@@ -825,9 +902,18 @@ HX_NO_SSE static hx_gus_patch_slot_t *pat_find_slot(uint16_t key) {
 }
 
 HX_NO_SSE void hx_gus_pat_release_slot(hx_gus_patch_slot_t *slot) {
-    if (slot && slot->refcount > 0u) {
+    if (!slot) return;
+    uint32_t eflags = hx_irq_save_cli();
+    if (slot->refcount > 0u) {
         slot->refcount--;
     }
+    hx_irq_restore(eflags);
+}
+
+HX_NO_SSE static void pat_slot_addref(hx_gus_patch_slot_t *slot) {
+    uint32_t eflags = hx_irq_save_cli();
+    slot->refcount++;
+    hx_irq_restore(eflags);
 }
 
 HX_NO_SSE hx_gus_patch_slot_t *hx_gus_pat_acquire(hx_audio_state_t *st,
@@ -847,7 +933,7 @@ HX_NO_SSE hx_gus_patch_slot_t *hx_gus_pat_acquire(hx_audio_state_t *st,
     if (builtin_override < HX_BUILTIN_COUNT) {
         hx_gus_patch_slot_t *b = pat_find_slot(HX_PATCH_KEY_BUILTIN(builtin_override));
         if (b) {
-            b->refcount++;
+            pat_slot_addref(b);
             return b;
         }
     }
@@ -879,14 +965,14 @@ HX_NO_SSE hx_gus_patch_slot_t *hx_gus_pat_acquire(hx_audio_state_t *st,
         hx_gus_patch_slot_t *cached = pat_find_slot(key);
         if (cached) {
             cached->last_use = ++g_use_tick;
-            cached->refcount++;
+            pat_slot_addref(cached);
             return cached;
         }
         char path[192];
         pat_join_path(path, sizeof(path), dir, name, ".PAT");
         hx_gus_patch_slot_t *loaded = pat_load_file(st, key, path);
         if (loaded) {
-            loaded->refcount++;
+            pat_slot_addref(loaded);
             return loaded;
         }
     }
@@ -898,9 +984,20 @@ HX_NO_SSE hx_gus_patch_slot_t *hx_gus_pat_acquire(hx_audio_state_t *st,
         fallback = pat_find_slot(HX_PATCH_KEY_BUILTIN(HX_BUILTIN_PIANO));
     }
     if (fallback) {
-        fallback->refcount++;
+        pat_slot_addref(fallback);
     }
     return fallback;
+}
+
+HX_NO_SSE void hx_gus_pat_preload(hx_audio_state_t *st,
+                                  uint8_t prog,
+                                  uint8_t note,
+                                  uint8_t is_drum,
+                                  uint8_t is_mt32) {
+    hx_gus_patch_slot_t *slot = hx_gus_pat_acquire(st, prog, note, is_drum, is_mt32, 0xFFu);
+    if (slot) {
+        hx_gus_pat_release_slot(slot);
+    }
 }
 
 HX_NO_SSE const hx_gus_wave_t *hx_gus_pat_pick_wave(const hx_gus_patch_slot_t *slot,
