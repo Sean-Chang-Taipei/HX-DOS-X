@@ -636,10 +636,45 @@ typedef struct hx_dd7_d3d_bridge {
     void (HX_STDCALL *set_flip_hook)(HX_D3D_FLIP_HOOK_FN cb);
 } HX_DD7_D3D_BRIDGE;
 
-#define HX_D3D7_DEVINFOID_STATS     0x48583441u /* 'HX4A' */
-#define HX_D3D7_BACKEND_SW_RGB      1u
-#define HX_D3D7_BACKEND_VOODOO2     2u
-#define HX_D3D7_BACKEND_NV11        3u
+#define HX_D3D7_DEVINFOID_STATS       0x48583441u /* 'HX4A' */
+#define HX_D3D7_DEVINFOID_V2_HW       0x48583442u /* 'HX4B' */
+#define HX_D3D7_DEVINFOID_V2_READBACK 0x48583443u /* 'HX4C' */
+#define HX_D3D7_BACKEND_SW_RGB        1u
+#define HX_D3D7_BACKEND_VOODOO2       2u
+#define HX_D3D7_BACKEND_NV11          3u
+
+#define HX_D3D7_V2_DAC_UNKNOWN        0u
+#define HX_D3D7_V2_DAC_ICS5342        1u
+#define HX_D3D7_V2_DAC_ATT            2u
+#define HX_D3D7_V2_DAC_TI             3u
+
+typedef struct hx_d3d7_v2_hwinfo {
+    uint32_t pci_bdf;           /* +0:  (bus<<16)|(dev<<8)|fn */
+    uint32_t bar0_phys;         /* +4:  BAR0 base physical address */
+    uint32_t grx_clk_mhz;       /* +8:  Latched/programmed GrxClk (MHz) */
+    uint32_t dac_type;          /* +12: 1=ICS5342, 2=ATT, 3=TI */
+    uint32_t width;             /* +16: Active width (640/800) */
+    uint32_t height;            /* +20: Active height (480/600) */
+    uint32_t cmdfifo_size;      /* +24: CMDFIFO ring bytes */
+    uint32_t cmdfifo_depth;     /* +28: Live cmdFifoDepth */
+    uint32_t cmdfifo_holes;     /* +32: Live cmdFifoHoles */
+    uint32_t fbi_tris_out;      /* +36: HW fbiTrianglesOut */
+    uint32_t fbi_pixels_in;     /* +40: HW fbiPixelsIn */
+    uint32_t fbi_zfail;         /* +44: HW fbiZfuncFail */
+    uint32_t fbi_afail;         /* +48: HW fbiAfuncFail */
+    uint32_t fbi_pixels_out;    /* +52: HW fbiPixelsOut */
+    uint32_t vga_pass;          /* +56: Live fbiInit0[0] (0=VGA, 1=V2) */
+    uint32_t swaps;             /* +60: Total swapbufferCMDs issued */
+} HX_D3D7_V2_HWINFO;
+_Static_assert(sizeof(HX_D3D7_V2_HWINFO) == 64, "HX_D3D7_V2_HWINFO must be 64 bytes");
+
+typedef struct hx_d3d7_v2_readback {
+    uint16_t *dst_rgb565;       /* +0:  caller RGB565 buffer (width*height*2 B) */
+    uint32_t  width;            /* +4 */
+    uint32_t  height;           /* +8 */
+    uint32_t  src_buf;          /* +12: 0=front, 1=back */
+} HX_D3D7_V2_READBACK;
+_Static_assert(sizeof(HX_D3D7_V2_READBACK) == 16, "HX_D3D7_V2_READBACK must be 16 bytes");
 
 typedef struct hx_d3d7_stats {
     uint32_t backend_id;        /* +0:  1=SW-RGB, 2=Voodoo2, 3=NV11 */

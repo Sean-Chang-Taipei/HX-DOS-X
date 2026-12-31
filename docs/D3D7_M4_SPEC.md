@@ -119,7 +119,7 @@ Mirroring native Win98/DX7, HX-DOS-X introduces a dedicated freestanding DLL (`S
 | :--- | :--- | :--- |
 | **Phase 4-0** *(Complete)* | `docs/D3D7_M4_SPEC.md`, `tools/hx_v2probe/v2probe.c` (`V2PROBE.EXE` + `RUNV2P.BAT`) | Real-HW `V2PROBE.TXT` PASS: `121A:0002`, `chuckRev=4`, `fbiBoardID=4`, **`DAC_TYPE=ICS5342`**, `VGA_PASS_MATCH=1`, `IDLE_AFTER=1`. |
 | **Phase 4A** *(Complete)* | DX7 ABI fixes in `DDDRAW.DLL` (`DDSURFACEDESC2` 124B, Z/Tex surfaces, `QueryInterface(IID_IDirect3D7)`); `D3DIM700.DLL` COM core + Katmai SSE1 T&L + `SW-RGB` 16/32bpp rasterizer | Verified in QEMU (`51/51`) + real PIII 500MHz (`M4A_LOG.TXT`): `MAX_ERR=0`, bit-exact `16BPP CRC32=0x4C649A0D` & `32BPP CRC32=0xDC027101`, `7.1 FPS`, `FAULT=0`. |
-| **Phase 4B** | Freestanding SST-2 backend (RAMDAC mode set `640×480@60`/`800×600@60`, CMDFIFO, HW triangle setup, dual-TMU multitexture + mipmap, safe VGA pass-through restore) | Real-HW `TEST_M4B.EXE`: non-zero `fbiTrianglesOut`/`fbiPixelsIn`/`fbiZfuncFail`, LFB readback vs `SW-RGB`, MPixels/s & KTris/s benchmarks, glitch-free GUS 44.1 kHz audio. |
+| **Phase 4B** *(Complete)* | Freestanding SST-2 backend (ICS5342 90 MHz mode set `640×480@60`/`800×600@60`, 256 KB CMDFIFO, Packet 3 HW triangle setup, dual-TMU multitexture, safe VGA pass-through restore, opt-in `HX_V2_TRACE=1`) | Real-HW `TEST_M4B.EXE` (`800×600×16`): `trisOut=12`, `zFail=18,594`, `aFail=8,700`, `HOLES=0`, LFB parity `MEAN_DIFF=1/0/0` (`99%`), **`199.6 FPS`**, VSync `15,547 µs`, GUS `UNDERRUNS=0`, `M4B_TEST=PASS`. |
 | **Phase 4C** | Pull MIT `envytools`/`nouveau_vieux` `nv10_3d` refs; NV11 Celsius 3D engine reusing Milestone 3B `PFIFO`/`PRAMIN` pushbuffer (`640×480`, `800×600`, `1024×768`, 16/32bpp, HW T&L) | Real-HW `TEST_M4C.EXE`: `1024×768` forced on NV11, VRAM readback vs `SW-RGB`, non-zero FIFO count, `FAULT=0`, 3-way SW vs Voodoo2 vs NV11 benchmark. |
 | **Phase 4D** | Fixed-mode `DEMO3D.EXE` (textured scene, dynamic point light, dual-TMU, alpha particles, Z-buffer, input, GUS 44.1 kHz PCM + MIDI BGM) | Real-HW 20s soak per mode (`--dev sw|voodoo2|nv11 --res 640x480|800x600|1024x768`), 60 FPS target, clean audio, clean DOS exit. |
 
@@ -170,3 +170,23 @@ Captured from `D:\HXTEST\M4A_LOG.TXT` on Pentium III 500MHz Katmai (`175/175` La
   - `16BPP CRC32=0x4C649A0D` (`drawn=12 clip=1 px=132009 zfail=11919 afail=11200`)
   - `32BPP CRC32=0xDC027101` (`px=132009 zfail=11919 afail=11200`)
 - **SW Rasterizer Benchmark (`640×480×16`)**: `BENCH_FRAMES=60`, `AVG_FRAME_US=139171`, `FPS_X10=71` (**7.1 FPS**), `FAULT=0` (`M4A_TEST=PASS`)
+
+---
+
+## 8. Verified Real-Hardware Phase 4B Baseline (`3dfx Voodoo2 12MB SST-2 HAL`)
+
+Captured from `D:\HXTEST\M4B_LOG.TXT` and `D:\HXTEST\V2_TRACE.TXT` on real Pentium III 500MHz Katmai + 3dfx Voodoo2 12MB (`1024×768` stays NV11-only; `176/176` Layer 1 checks, `21/21` zero-SSE2 C `.OBJ`s, `51/51` QEMU smoke checks):
+
+- **Device & Transport (`V2_TRACE.TXT`)**: `S01_MAP` → `S14_OK`, `BDF=0x00000900`, `BAR0=0xEE000000`, `CLK=90MHz`, `ICS5342` (`0x79/0x55/0x71`, attempt 1), `FIFO=262144B` (`0x002E5000`), `S12_FIFO_NOP` PASS (`DEPTH=0`, `HOLES=0`), `VGAPASS=1` switched only after CMDFIFO self-test passed and cleanly restored to `0` on exit.
+- **HW Rasterizer & Counters (`M4B_V2_RENDER=PASS`, `800×600×16`)**: `trisOut=12`, `pxIn=242,240`, `zFail=18,594`, `aFail=8,700`, `pxOut=694,946`, `HOLES=0`.
+- **LFB Readback vs Phase 4A SW-RGB Gold Ref (`M4B_LFB_PARITY=PASS`)**: `SW_GOLD_CRC32=0xBA1E7291`, `V2_LFB_CRC32=0xE4694B71`, `MEAN_DIFF=1/0/0`, `NONBG_MATCH=99%` (Gouraud, 16-bit Z, frustum clip, dual-TMU single-pass multitexture, lit 3D VB cube, ARGB4444 alpha-test + blend).
+- **Benchmark, VSync & Audio (`M4B_BENCH_AUDIO=PASS`, `800×600×16`)**: `BENCH_FRAMES=120`, `AVG_FRAME_US=5009`, `FPS_X10=1996` (**199.6 FPS**, ~28× faster than 640×480 SW-RGB), `TRIS_DELTA=402`, `VSYNC_AVG_US=15547` (~60 Hz lock), `SWAPS=151`, `HOLES=0`, GUS 44.1 kHz stereo `WAVE_WRITES=15`, `UNDERRUNS=0`.
+- **Teardown (`M4B_TEARDOWN=PASS`)**: Clean VGA pass-through restore back to GeForce2 MX (`M4B_TEST=PASS`).
+- **Key CVG Silicon Invariants Verified**:
+  1. Safe fixed TMU clock delays (`ft=0x4, tf0=0x6, tf1=0x6` at ≥80 MHz, +1 below 80 MHz) + `v2_reset_tmus()` (never sweep `0..15` without reset).
+  2. 50×50 DRAM precharge kick + `v2_init_rendering_registers()` zeroing all 2D/3D/TMU regs before `FRECTFILL`.
+  3. ICS5342 detection clears `SST_PCI_FIFOWR_EN` during `SST_FBIINIT23_REMAP` and performs double `dacData` reads per 2-byte PLL reg.
+  4. All FBI/global CMDFIFO Packet 1 writes use `V2_CHIP_BROADCAST (0x0F)` (offset masked `0x07F8u`); texture-enable transitions emit `nopCMD(0)`.
+  5. LFB readback programs `lfbMode` via CMDFIFO and idles *before* clearing `SST_EN_CMDFIFO_OFFSCREEN`, with zero register writes while locked.
+  6. `v2_flip_hook()` performs both a naked direct `swapbufferCMD` write and the CMDFIFO Packet 1 write so `status[30:28]` (`SST_SWAPBUFPENDING`) stays synced.
+  7. Diagnostic step trace `V2_TRACE.TXT` is opt-in via `HX_V2_TRACE=1` (zero files written during normal runs).

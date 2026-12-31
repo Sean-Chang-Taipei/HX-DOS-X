@@ -435,10 +435,23 @@ static uint32_t HX_STDCALL dev7_release(HX_ID3DDEVICE7 *pThis) {
     return rc;
 }
 
+static uint32_t hx_d3d_is_sw_forced(void) {
+    char buf[16];
+    uint32_t n = GetEnvironmentVariableA("HX_D3D", buf, sizeof(buf));
+    if (n == 2u && (buf[0] == 's' || buf[0] == 'S') && (buf[1] == 'w' || buf[1] == 'W')) {
+        return 1u;
+    }
+    return 0u;
+}
+
 static uint32_t HX_STDCALL dev7_get_caps(HX_ID3DDEVICE7 *pThis, HX_D3DDEVICEDESC7 *pDesc) {
-    (void)pThis;
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
     if (!pDesc) return HX_E_INVALIDARG;
-    fill_sw_devdesc7(pDesc);
+    if (dev->backend && dev->backend->backend_id == HX_D3D7_BACKEND_VOODOO2) {
+        hx_d3d7_v2_fill_devdesc7(pDesc);
+    } else {
+        fill_sw_devdesc7(pDesc);
+    }
     return HX_D3D_OK;
 }
 
@@ -462,7 +475,9 @@ static uint32_t HX_STDCALL dev7_enum_tex_fmts(HX_ID3DDEVICE7 *pThis, HX_D3DENUMP
 static uint32_t HX_STDCALL dev7_begin_scene(HX_ID3DDEVICE7 *pThis) {
     HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
     if (dev->in_scene) return HX_D3DERR_SCENE_IN_SCENE;
-    if (lock_rt(dev) != HX_D3D_OK) return HX_E_FAIL;
+    if (dev->backend->backend_id != HX_D3D7_BACKEND_VOODOO2) {
+        if (lock_rt(dev) != HX_D3D_OK) return HX_E_FAIL;
+    }
     dev->in_scene = 1u;
     dev->tex_dirty = 1u;
     return dev->backend->begin_scene(dev);
@@ -473,7 +488,9 @@ static uint32_t HX_STDCALL dev7_end_scene(HX_ID3DDEVICE7 *pThis) {
     if (!dev->in_scene) return HX_D3DERR_SCENE_NOT_IN_SCENE;
     uint32_t hr = dev->backend->end_scene(dev);
     unlock_textures(dev);
-    unlock_rt(dev);
+    if (dev->backend->backend_id != HX_D3D7_BACKEND_VOODOO2) {
+        unlock_rt(dev);
+    }
     dev->in_scene = 0u;
     dev->stats.frame_count++;
     return hr;
@@ -507,7 +524,7 @@ static uint32_t HX_STDCALL dev7_clear(HX_ID3DDEVICE7 *pThis, uint32_t count, HX_
                                       uint32_t flags, HX_D3DCOLOR color, float z, uint32_t stencil) {
     HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
     uint32_t temp_lock = 0u;
-    if (!dev->rt.rt_locked) {
+    if (dev->backend->backend_id != HX_D3D7_BACKEND_VOODOO2 && !dev->rt.rt_locked) {
         if (lock_rt(dev) != HX_D3D_OK) return HX_E_FAIL;
         temp_lock = 1u;
     }
@@ -542,6 +559,7 @@ static uint32_t HX_STDCALL dev7_set_viewport(HX_ID3DDEVICE7 *pThis, HX_D3DVIEWPO
     HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
     if (!data) return HX_E_INVALIDARG;
     dev->vp = *data;
+    if (dev->backend->on_state_dirty) dev->backend->on_state_dirty(dev);
     return HX_D3D_OK;
 }
 
@@ -598,6 +616,7 @@ static uint32_t HX_STDCALL dev7_set_rs(HX_ID3DDEVICE7 *pThis, uint32_t type, uin
             dev->tss[0][HX_D3DTSS_ADDRESSU] = val;
             dev->tss[0][HX_D3DTSS_ADDRESSV] = val;
         }
+        if (dev->backend->on_state_dirty) dev->backend->on_state_dirty(dev);
     }
     return HX_D3D_OK;
 }
@@ -723,6 +742,7 @@ static uint32_t HX_STDCALL dev7_set_texture(HX_ID3DDEVICE7 *pThis, uint32_t stag
         if (pSurf) pSurf->lpVtbl->AddRef(pSurf);
         dev->tex_dirty = 1u;
         dev->stats.tex_binds++;
+        if (dev->backend->on_state_dirty) dev->backend->on_state_dirty(dev);
     }
     return HX_D3D_OK;
 }
@@ -742,6 +762,7 @@ static uint32_t HX_STDCALL dev7_set_tss(HX_ID3DDEVICE7 *pThis, uint32_t stage, u
         } else {
             dev->tss[stage][type] = val;
         }
+        if (dev->backend->on_state_dirty) dev->backend->on_state_dirty(dev);
     }
     return HX_D3D_OK;
 }
@@ -803,6 +824,10 @@ static uint32_t HX_STDCALL dev7_get_clip_plane(HX_ID3DDEVICE7 *pThis, uint32_t i
 
 static uint32_t HX_STDCALL dev7_get_info(HX_ID3DDEVICE7 *pThis, uint32_t infoId, void *pInfo, uint32_t infoSize) {
     HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (dev->backend && dev->backend->get_info) {
+        uint32_t hr = dev->backend->get_info(dev, infoId, pInfo, infoSize);
+        if (hr != HX_S_FALSE) return hr;
+    }
     if (infoId == HX_D3D7_DEVINFOID_STATS && pInfo && infoSize == sizeof(HX_D3D7_STATS)) {
         dev->stats.backend_id      = dev->backend->backend_id;
         dev->stats.sse1_tnl_active = dev->use_sse1;
@@ -871,6 +896,12 @@ static uint32_t HX_STDCALL d3d7_enum_devices(HX_ID3D7 *pThis, HX_D3DENUMDEVICESC
     (void)pThis;
     if (!cb) return HX_E_INVALIDARG;
     HX_D3DDEVICEDESC7 desc;
+    if (!hx_d3d_is_sw_forced() && hx_d3d7_v2_is_present()) {
+        hx_d3d7_v2_fill_devdesc7(&desc);
+        if (cb("3dfx Voodoo2 12MB (SST-2 HAL)", "Direct3D HAL", &desc, ctx) == HX_D3DENUMRET_CANCEL) {
+            return HX_D3D_OK;
+        }
+    }
     fill_sw_devdesc7(&desc);
     (void)cb("HX-DOS-X Direct3D7 RGB (Katmai SSE1)", "RGB Emulation", &desc, ctx);
     return HX_D3D_OK;
@@ -882,9 +913,26 @@ static uint32_t HX_STDCALL d3d7_create_device(HX_ID3D7 *pThis, const hx_guid_t *
     if (!rclsid || !pSurf || !ppDev) return HX_E_INVALIDARG;
     *ppDev = HX_NULL;
 
-    /* Phase 4A provides SW-RGB (Katmai SSE1). Phases 4B/4C add Voodoo2 HAL & NV11 TnLHal. */
-    if (!hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRGBDevice) &&
-        !hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRefDevice)) {
+    const HX_D3D7_BACKEND_OPS *ops = HX_NULL;
+    if (hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DHALDevice)) {
+        if (hx_d3d_is_sw_forced() || !hx_d3d7_v2_is_present()) {
+            return HX_D3DERR_INVALID_DEVICE;
+        }
+        HX_DDSURFACEDESC2 sd;
+        hx_d3d_memset(&sd, 0u, sizeof(sd));
+        sd.dwSize = sizeof(sd);
+        if (pSurf->lpVtbl->GetSurfaceDesc(pSurf, &sd) != HX_DD_OK) {
+            return HX_D3DERR_INVALID_DEVICE;
+        }
+        uint32_t ok_res = ((sd.dwWidth == 640u && sd.dwHeight == 480u) ||
+                           (sd.dwWidth == 800u && sd.dwHeight == 600u)) &&
+                          (sd.ddpfPixelFormat.dwRGBBitCount == 16u);
+        if (!ok_res) return HX_D3DERR_INVALID_DEVICE;
+        ops = &g_hx_d3d7_v2_backend;
+    } else if (hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRGBDevice) ||
+               hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRefDevice)) {
+        ops = &g_hx_d3d7_sw_backend;
+    } else {
         return HX_D3DERR_INVALID_DEVICE;
     }
 
@@ -905,11 +953,22 @@ static uint32_t HX_STDCALL d3d7_create_device(HX_ID3D7 *pThis, const hx_guid_t *
     dev->ref_count = 1u;
     dev->d3d7      = obj;
     dev->dev_guid  = *rclsid;
-    dev->backend   = &g_hx_d3d7_sw_backend;
+    dev->backend   = ops;
     dev->use_sse1  = hx_d3d7_detect_sse1();
 
     attach_render_target(dev, pSurf);
     init_default_state(dev);
+
+    if (ops->init) {
+        uint32_t hr = ops->init(dev);
+        if (hr != HX_D3D_OK) {
+            if (dev->rt.zb_surf) dev->rt.zb_surf->lpVtbl->Release(dev->rt.zb_surf);
+            if (dev->rt.rt_surf) dev->rt.rt_surf->lpVtbl->Release(dev->rt.rt_surf);
+            VirtualFree(dev->cvert_buf, 0u, HX_MEM_RELEASE);
+            VirtualFree(dev, 0u, HX_MEM_RELEASE);
+            return hr;
+        }
+    }
 
     *ppDev = (HX_ID3DDEVICE7 *)dev;
     return HX_D3D_OK;
@@ -979,13 +1038,13 @@ static const HX_ID3D7_VTBL g_d3d7_vtbl = {
 /* ============================================================================
  * DLL Export & Entry Point
  * ============================================================================ */
-static HX_DD7_D3D_BRIDGE g_bridge_copy;
+HX_DD7_D3D_BRIDGE g_hx_d3d7_bridge;
 
 uint32_t HX_STDCALL HxD3D7Create(void *pDD7, const HX_DD7_D3D_BRIDGE *pBridge, void **ppD3D7) {
     if (!ppD3D7) return HX_E_INVALIDARG;
     *ppD3D7 = HX_NULL;
     if (pBridge && pBridge->size >= sizeof(HX_DD7_D3D_BRIDGE)) {
-        g_bridge_copy = *pBridge;
+        g_hx_d3d7_bridge = *pBridge;
     }
 
     HX_D3D7_OBJ *obj = (HX_D3D7_OBJ *)VirtualAlloc(
@@ -1003,6 +1062,9 @@ uint32_t HX_STDCALL HxD3D7Create(void *pDD7, const HX_DD7_D3D_BRIDGE *pBridge, v
 }
 
 int32_t HX_STDCALL DllMain(void *hInst, uint32_t reason, void *reserved) {
-    (void)hInst; (void)reason; (void)reserved;
+    (void)hInst; (void)reserved;
+    if (reason == 0u) { /* DLL_PROCESS_DETACH */
+        hx_d3d7_v2_emergency_shutdown();
+    }
     return 1;
 }

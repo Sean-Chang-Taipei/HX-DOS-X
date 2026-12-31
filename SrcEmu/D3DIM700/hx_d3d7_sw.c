@@ -649,11 +649,14 @@ static void HX_STDCALL sw_destroy(HX_D3D7_DEVICE *dev) {
 
 const HX_D3D7_BACKEND_OPS g_hx_d3d7_sw_backend = {
     HX_D3D7_BACKEND_SW_RGB,
+    HX_NULL,
     sw_begin_scene,
     sw_end_scene,
     sw_clear,
     sw_draw_tri,
     sw_draw_line,
     sw_draw_point,
+    HX_NULL,
+    HX_NULL,
     sw_destroy
 };

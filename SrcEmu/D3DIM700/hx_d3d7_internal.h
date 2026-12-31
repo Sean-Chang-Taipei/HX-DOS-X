@@ -176,9 +176,10 @@ typedef struct hx_d3d7_obj    HX_D3D7_OBJ;
 typedef struct hx_d3d7_device HX_D3D7_DEVICE;
 typedef struct hx_d3d7_vb     HX_D3D7_VB;
 
-/* Backend virtual table (ready for Phase 4B Voodoo2 & Phase 4C NV11) */
+/* Backend virtual table (SW-RGB Gold Ref, Phase 4B Voodoo2, Phase 4C NV11) */
 typedef struct hx_d3d7_backend_ops {
     uint32_t backend_id;
+    uint32_t (HX_STDCALL *init)(HX_D3D7_DEVICE *dev);
     uint32_t (HX_STDCALL *begin_scene)(HX_D3D7_DEVICE *dev);
     uint32_t (HX_STDCALL *end_scene)(HX_D3D7_DEVICE *dev);
     uint32_t (HX_STDCALL *clear)(HX_D3D7_DEVICE *dev, uint32_t count, const HX_D3DRECT *rects,
@@ -192,6 +193,8 @@ typedef struct hx_d3d7_backend_ops {
                                      const HX_D3D7_SVERT *v1);
     void     (HX_STDCALL *draw_point)(HX_D3D7_DEVICE *dev,
                                       const HX_D3D7_SVERT *v0);
+    uint32_t (HX_STDCALL *get_info)(HX_D3D7_DEVICE *dev, uint32_t info_id, void *buf, uint32_t size);
+    void     (HX_STDCALL *on_state_dirty)(HX_D3D7_DEVICE *dev);
     void     (HX_STDCALL *destroy)(HX_D3D7_DEVICE *dev);
 } HX_D3D7_BACKEND_OPS;
 
@@ -287,7 +290,16 @@ void hx_d3d7_draw_primitives(HX_D3D7_DEVICE *dev,
                              uint32_t idx_count,
                              uint32_t is_pretransformed);
 
+/* hx_d3d7_com.c */
+extern HX_DD7_D3D_BRIDGE g_hx_d3d7_bridge;
+
 /* hx_d3d7_sw.c */
 extern const HX_D3D7_BACKEND_OPS g_hx_d3d7_sw_backend;
+
+/* hx_d3d7_v2.c (Phase 4B: 3dfx Voodoo2 12MB SST-2 + ICS5342 HAL) */
+uint32_t hx_d3d7_v2_is_present(void);
+void     hx_d3d7_v2_fill_devdesc7(HX_D3DDEVICEDESC7 *d);
+void     hx_d3d7_v2_emergency_shutdown(void);
+extern const HX_D3D7_BACKEND_OPS g_hx_d3d7_v2_backend;
 
 #endif /* HX_D3D7_INTERNAL_H */
