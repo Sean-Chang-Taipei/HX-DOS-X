@@ -87,5 +87,10 @@ See [`docs/NV11_DDRAW_SPEC.md`](NV11_DDRAW_SPEC.md) for verified register maps, 
 2. **PE32 DOS MZ Stub `Invalid Opcode` When Executed Directly Without `DPMILD32.EXE`**:
    - **Fixed & Verified**: Added reusable `hx_attach_dos_stub()` in [`cmake/HxMixedBuild.cmake`](../cmake/HxMixedBuild.cmake) invoking `PEStub.exe -q -n -s <exe> DPMIST32.BIN` to replace Clang/LLD's broken zero-stack MZ header (`e_minalloc=e_maxalloc=e_ss=e_sp=0`) with HX's official 16-bit DOS stub (`e_maxalloc=0xFFFF`). Verified in QEMU (47/47: direct exec auto-loads `DPMILD32.EXE` cleanly; direct exec without loader prints `cannot find loader DPMILD32.EXE` and exits `0xF0` with zero `Invalid Opcode`) and on real PIII 500MHz hardware across all 7 staged Clang PE32 tools/tests.
 
-### Milestone 4 — 3dfx Voodoo2 Hardware 3D Acceleration (`D3D` / Glide) *(Planned)*
-- Add C-based 3dfx Voodoo2 SST-2 / Glide3x Direct3D HAL/rasterizer bridge for 12MB Voodoo2 hardware.
+### Milestone 4 — Direct3D 7 (`D3DIM700.DLL`): SW-SSE1, 3dfx Voodoo2 12MB & GeForce2 MX (`NV11 Celsius`) *(In Progress)*
+See [`docs/D3D7_M4_SPEC.md`](D3D7_M4_SPEC.md) for the DX7 ABI audit, verified Voodoo2 `SST-2` register map, and phased verification plan.
+- **Phase 4-0 (`V2PROBE.EXE`)** *(Complete — Verified on Real PIII 500MHz + Voodoo2 12MB Hardware)*: Confirmed PCI `121A:0002`, `chuckRev=4`, `chuckMfg=1` (TSMC), `fbiConfig=2`, `fbiBoardID=4`, `vgaPassPowerOn=0`, `hardcodeBar0=0`, **`DAC_TYPE=ICS5342`** (`gclk1=0x79, vclk1=0x55, vclk7=0x71`), `VGA_PASS_MATCH=1`, `IDLE_AFTER=1`.
+- **Phase 4A (`D3DIM700.DLL` Core + SSE1 T&L + `SW-RGB`)**: Fix `DDDRAW.DLL` DX7 ABI (`DDSURFACEDESC2` 124B, Z-buffer/texture surfaces, `QueryInterface(IID_IDirect3D7)`); build Katmai SSE1 T&L + 16/32bpp software rasterizer (QEMU CI & Gold Reference).
+- **Phase 4B (3dfx Voodoo2 12MB `SST-2` HAL)**: Freestanding CMDFIFO, HW triangle setup, dual-TMU multitexture, `640×480×16` / `800×600×16`, safe VGA pass-through restore.
+- **Phase 4C (GeForce2 MX `NV11 Celsius` `TnLHal`)**: Pull MIT `envytools`/`nouveau_vieux` `nv10_3d` refs; reuse Milestone 3B `PFIFO`/`PRAMIN` pushbuffer for HW T&L + `640×480`/`800×600`/`1024×768` (16/32bpp).
+- **Phase 4D (`DEMO3D.EXE` Stability Gate)**: Fixed-mode 20s 3D + GUS 44.1 kHz PCM/MIDI soak across all three backends.
