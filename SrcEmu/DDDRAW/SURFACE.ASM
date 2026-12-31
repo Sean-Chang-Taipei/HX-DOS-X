@@ -98,6 +98,11 @@ rcOvlDst		RECT <>
 lpOvlDest		dd ?
 dwOvlFlags		dd ?
 bOvlVisible		dd ?
+ddsCaps2Extra	dd 3 dup (?)
+dwMipMapCount	dd ?
+dwTextureStage	dd ?
+dwPriority		dd ?
+dwMaxLOD		dd ?
 endif
 DDSF	ends
 
@@ -1411,6 +1416,19 @@ endif
 		mov eax, [ebx].DDSF.lpSurface
 		sub eax, [ebx].DDSF.lpVidStart
 ifdef ?HX_DDRAW_ACCEL
+		.if (g_pfnD3DFlipHook)
+			push eax
+			push dwFlags
+			push ebx
+			call g_pfnD3DFlipHook
+			pop edx
+			test eax, eax
+			.if (!ZERO?)
+				mov eax, DD_OK
+				jmp exit
+			.endif
+			mov eax, edx
+		.endif
 		push eax
 		invoke hx_nv11_flip, eax
 		pop edx
@@ -1703,7 +1721,12 @@ copypixelformat proc
 		mov		[edx].DDPIXELFORMAT.dwGBitMask, eax
 		mov 	eax, [ecx].DDSF.ddpfPixelFormat.dwBBitMask
 		mov		[edx].DDPIXELFORMAT.dwBBitMask, eax
+ifdef ?HX_DDRAW_ACCEL
+		mov 	eax, [ecx].DDSF.ddpfPixelFormat.dwRGBAlphaBitMask
+		mov 	[edx].DDPIXELFORMAT.dwRGBAlphaBitMask, eax
+else
 		mov 	[edx].DDPIXELFORMAT.dwRGBAlphaBitMask, 0
+endif
 		ret
 		align 4
 copypixelformat endp
@@ -1744,6 +1767,24 @@ GetSurfaceDesc proc uses ebx pThis:dword,lpDDSurfaceDesc:ptr DDSURFACEDESC
 
 		mov eax, [ebx].DDSF.lpSurface
 		mov [edx].DDSURFACEDESC.lpSurface,eax
+
+ifdef ?HX_DDRAW_ACCEL
+		.if ([edx].DDSURFACEDESC.dwSize >= 124)
+			.if ([ebx].DDSF.dwMipMapCount)
+				or [edx].DDSURFACEDESC.dwFlags, DDSD_MIPMAPCOUNT
+				mov eax, [ebx].DDSF.dwMipMapCount
+				mov [edx+18h], eax
+			.endif
+			mov eax, [ebx].DDSF.ddsCaps2Extra[0]
+			mov [edx+6Ch], eax
+			mov eax, [ebx].DDSF.ddsCaps2Extra[4]
+			mov [edx+70h], eax
+			mov eax, [ebx].DDSF.ddsCaps2Extra[8]
+			mov [edx+74h], eax
+			mov eax, [ebx].DDSF.dwTextureStage
+			mov [edx+78h], eax
+		.endif
+endif
 
 		lea edx, [edx].DDSURFACEDESC.ddpfPixelFormat
 		mov ecx, ebx
@@ -1814,6 +1855,23 @@ endif
 
 		mov eax, [ecx].DDSF.lPitch
 		mov [edx].DDSURFACEDESC.lPitch,eax
+
+ifdef ?HX_DDRAW_ACCEL
+		.if ([edx].DDSURFACEDESC.dwSize >= 124)
+			mov eax, [ecx].DDSF.ddsCaps2Extra[0]
+			mov [edx+6Ch], eax
+			mov eax, [ecx].DDSF.ddsCaps2Extra[4]
+			mov [edx+70h], eax
+			mov eax, [ecx].DDSF.ddsCaps2Extra[8]
+			mov [edx+74h], eax
+			mov eax, [ecx].DDSF.dwTextureStage
+			mov [edx+78h], eax
+			.if ([ecx].DDSF.dwMipMapCount)
+				mov eax, [ecx].DDSF.dwMipMapCount
+				mov [edx+18h], eax
+			.endif
+		.endif
+endif
 
 		lea edx, [edx].DDSURFACEDESC.ddpfPixelFormat
 		call copypixelformat
@@ -2293,28 +2351,66 @@ endif
 if ?DDS7
 
 SetPriority proc pThis:dword, dwPriority:DWORD
+ifdef ?HX_DDRAW_ACCEL
+		mov ecx, pThis
+		mov eax, dwPriority
+		mov [ecx].DDSF.dwPriority, eax
+		mov eax, DD_OK
+else
 		mov eax, DDERR_UNSUPPORTED
+endif
 		@strace <"DirectDrawSurface7::SetPriority(", pThis, ", ", dwPriority, ")=", eax>
 		ret
 		align 4
 SetPriority endp
 
 GetPriority proc pThis:dword, lpdwPriority:ptr DWORD
+ifdef ?HX_DDRAW_ACCEL
+		mov ecx, pThis
+		mov edx, lpdwPriority
+		.if (edx)
+			mov eax, [ecx].DDSF.dwPriority
+			mov [edx], eax
+			mov eax, DD_OK
+		.else
+			mov eax, DDERR_INVALIDPARAMS
+		.endif
+else
 		mov eax, DDERR_UNSUPPORTED
+endif
 		@strace <"DirectDrawSurface7::GetPriority(", pThis, ", ", lpdwPriority, ")=", eax>
 		ret
 		align 4
 GetPriority endp
 
 SetLOD proc pThis:dword, dwMaxLOD:DWORD
+ifdef ?HX_DDRAW_ACCEL
+		mov ecx, pThis
+		mov eax, dwMaxLOD
+		mov [ecx].DDSF.dwMaxLOD, eax
+		mov eax, DD_OK
+else
 		mov eax, DDERR_UNSUPPORTED
+endif
 		@strace <"DirectDrawSurface7::SetLOD(", pThis, ", ", dwMaxLOD, ")=", eax>
 		ret
 		align 4
 SetLOD endp
 
 GetLOD proc pThis:dword, lpdwMaxLOD:ptr DWORD
+ifdef ?HX_DDRAW_ACCEL
+		mov ecx, pThis
+		mov edx, lpdwMaxLOD
+		.if (edx)
+			mov eax, [ecx].DDSF.dwMaxLOD
+			mov [edx], eax
+			mov eax, DD_OK
+		.else
+			mov eax, DDERR_INVALIDPARAMS
+		.endif
+else
 		mov eax, DDERR_UNSUPPORTED
+endif
 		@strace <"DirectDrawSurface7::GetLOD(", pThis, ", ", lpdwMaxLOD, ")=", eax>
 		ret
 		align 4
@@ -2540,6 +2636,13 @@ local	bFourCC:dword
 				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwBBitMask
 				mov [ebx].DDSF.ddpfPixelFormat.dwBBitMask, eax
 ifdef ?HX_DDRAW_ACCEL
+				mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwRGBAlphaBitMask
+				mov [ebx].DDSF.ddpfPixelFormat.dwRGBAlphaBitMask, eax
+				.if ([esi].DDSURFACEDESC.ddpfPixelFormat.dwFlags & DDPF_ZBUFFER)
+					.if (![ebx].DDSF.ddpfPixelFormat.dwRGBBitCount)
+						mov [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount, 16
+					.endif
+				.endif
 				.if ([esi].DDSURFACEDESC.ddpfPixelFormat.dwFlags & DDPF_FOURCC)
 					invoke hx_ddraw_is_supported_fourcc, [esi].DDSURFACEDESC.ddpfPixelFormat.dwFourCC
 					.if (!eax)
@@ -2587,6 +2690,20 @@ endif
 
 		mov edx, [esi].DDSURFACEDESC.ddsCaps
 ifdef ?HX_DDRAW_ACCEL
+		.if ([esi].DDSURFACEDESC.dwSize >= 124)
+			mov eax, [esi+6Ch]
+			mov [ebx].DDSF.ddsCaps2Extra[0], eax
+			mov eax, [esi+70h]
+			mov [ebx].DDSF.ddsCaps2Extra[4], eax
+			mov eax, [esi+74h]
+			mov [ebx].DDSF.ddsCaps2Extra[8], eax
+			mov eax, [esi+78h]
+			mov [ebx].DDSF.dwTextureStage, eax
+			.if ([esi].DDSURFACEDESC.dwFlags & DDSD_MIPMAPCOUNT)
+				mov eax, [esi+18h]
+				mov [ebx].DDSF.dwMipMapCount, eax
+			.endif
+		.endif
 		.if ((edx & DDSCAPS_OVERLAY) && !(edx & DDSCAPS_SYSTEMMEMORY))
 			or edx, DDSCAPS_VIDEOMEMORY
 		.endif
@@ -2708,6 +2825,74 @@ endif
 
 
 		.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_COMPLEX)
+ifdef ?HX_DDRAW_ACCEL
+			.if (([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_MIPMAP) && !([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_FLIP))
+				mov ecx, ebx
+				mov eax, [ebx].DDSF.dwMipMapCount
+				.while (eax > 1)
+					push eax
+					push ecx
+					mov edi, [ecx].DDSF.dwWidth
+					shr edi, 1
+					.if (!edi)
+						mov edi, 1
+					.endif
+					mov edx, [ecx].DDSF.dwHeight
+					shr edx, 1
+					.if (!edx)
+						mov edx, 1
+					.endif
+					sub esp, 124
+					push edi
+					push edx
+					mov edi, esp
+					add edi, 8
+					mov ecx, 124/4
+					xor eax, eax
+					rep stosd
+					pop edx
+					pop edi
+					mov ecx, esp
+					mov [ecx].DDSURFACEDESC.dwSize, 124
+					mov [ecx].DDSURFACEDESC.dwFlags, DDSD_CAPS or DDSD_WIDTH or DDSD_HEIGHT or DDSD_PIXELFORMAT or DDSD_MIPMAPCOUNT
+					mov [ecx].DDSURFACEDESC.dwWidth, edi
+					mov [ecx].DDSURFACEDESC.dwHeight, edx
+					mov eax, [esp+124+4]
+					dec eax
+					mov [ecx+18h], eax
+					mov eax, [ebx].DDSF.ddsCaps.dwCaps
+					and eax, not DDSCAPS_COMPLEX
+					or eax, DDSCAPS_SYSTEMMEMORY
+					and eax, not (DDSCAPS_VIDEOMEMORY or DDSCAPS_LOCALVIDMEM)
+					mov [ecx].DDSURFACEDESC.ddsCaps.dwCaps, eax
+					push esi
+					push edi
+					lea esi, [ebx].DDSF.ddpfPixelFormat
+					lea edi, [ecx].DDSURFACEDESC.ddpfPixelFormat
+					push ecx
+					mov ecx, 8
+					rep movsd
+					pop ecx
+					pop edi
+					pop esi
+					invoke Create@DDSurface, lpDD, ecx, 0
+					add esp, 124
+					pop ecx
+					test eax, eax
+					.if (ZERO?)
+						pop eax
+						jmp error2
+					.endif
+					push eax
+					invoke AddAttachedSurface, ecx, eax
+					pop ecx
+					pop eax
+					dec eax
+				.endw
+				mov eax, ebx
+				ret
+			.endif
+endif
 			@strace	<"Create@DDSurface: complex surface, creating attached surfaces">
 			.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_FLIP)
 				.if (!dwBBCnt)

@@ -118,7 +118,7 @@ Mirroring native Win98/DX7, HX-DOS-X introduces a dedicated freestanding DLL (`S
 | Phase | Deliverables | Verification & Exit Gate |
 | :--- | :--- | :--- |
 | **Phase 4-0** *(Complete)* | `docs/D3D7_M4_SPEC.md`, `tools/hx_v2probe/v2probe.c` (`V2PROBE.EXE` + `RUNV2P.BAT`) | Real-HW `V2PROBE.TXT` PASS: `121A:0002`, `chuckRev=4`, `fbiBoardID=4`, **`DAC_TYPE=ICS5342`**, `VGA_PASS_MATCH=1`, `IDLE_AFTER=1`. |
-| **Phase 4A** | DX7 ABI fixes in `DDDRAW.DLL` (`DDSURFACEDESC2` 124B, Z/Tex surfaces, `QueryInterface(IID_IDirect3D7)`); `D3DIM700.DLL` COM core + Katmai SSE1 T&L + `SW-RGB` 16/32bpp rasterizer | `TEST_M4A.EXE` in QEMU (`run_qemu_smoke.ps1`) + real HW: COM ABI, SSE1 vs scalar error `< 1e-4`, Z-buffer, clip, alpha, multitexture `CRC32` Gold Reference. |
+| **Phase 4A** *(Complete)* | DX7 ABI fixes in `DDDRAW.DLL` (`DDSURFACEDESC2` 124B, Z/Tex surfaces, `QueryInterface(IID_IDirect3D7)`); `D3DIM700.DLL` COM core + Katmai SSE1 T&L + `SW-RGB` 16/32bpp rasterizer | Verified in QEMU (`51/51`) + real PIII 500MHz (`M4A_LOG.TXT`): `MAX_ERR=0`, bit-exact `16BPP CRC32=0x4C649A0D` & `32BPP CRC32=0xDC027101`, `7.1 FPS`, `FAULT=0`. |
 | **Phase 4B** | Freestanding SST-2 backend (RAMDAC mode set `640×480@60`/`800×600@60`, CMDFIFO, HW triangle setup, dual-TMU multitexture + mipmap, safe VGA pass-through restore) | Real-HW `TEST_M4B.EXE`: non-zero `fbiTrianglesOut`/`fbiPixelsIn`/`fbiZfuncFail`, LFB readback vs `SW-RGB`, MPixels/s & KTris/s benchmarks, glitch-free GUS 44.1 kHz audio. |
 | **Phase 4C** | Pull MIT `envytools`/`nouveau_vieux` `nv10_3d` refs; NV11 Celsius 3D engine reusing Milestone 3B `PFIFO`/`PRAMIN` pushbuffer (`640×480`, `800×600`, `1024×768`, 16/32bpp, HW T&L) | Real-HW `TEST_M4C.EXE`: `1024×768` forced on NV11, VRAM readback vs `SW-RGB`, non-zero FIFO count, `FAULT=0`, 3-way SW vs Voodoo2 vs NV11 benchmark. |
 | **Phase 4D** | Fixed-mode `DEMO3D.EXE` (textured scene, dynamic point light, dual-TMU, alpha particles, Z-buffer, input, GUS 44.1 kHz PCM + MIDI BGM) | Real-HW 20s soak per mode (`--dev sw|voodoo2|nv11 --res 640x480|800x600|1024x768`), 60 FPS target, clean audio, clean DOS exit. |
@@ -157,3 +157,16 @@ Captured from `D:\HXTEST\V2PROBE.TXT` on real Pentium III 500MHz Katmai + NVIDIA
 - `IDX(mir,dir) = 0xFF, 0xFF`
 - **`DAC_TYPE = ICS5342`** (ICS GENDAC ICS5342 — confirms Phase 4B mode/clock programming targets the `ICS5342` path)
 - `VGA_PASS_BIT_AFTER = 0`, **`VGA_PASS_MATCH = 1`**, **`IDLE_AFTER = 1`** (clean return to DOS on GeForce2 MX with zero display glitch)
+
+---
+
+## 7. Verified Real-Hardware Phase 4A Baseline *(Verified on Real PIII 500MHz Hardware)*
+
+Captured from `D:\HXTEST\M4A_LOG.TXT` on Pentium III 500MHz Katmai (`175/175` Layer 1 checks, `20/20` zero-SSE2 C `.OBJ`s, `51/51` QEMU smoke checks):
+
+- **Device**: `HX-DOS-X Direct3D7 RGB (Katmai SSE1) maxTex=2048 stages=2` (`M4A_COM_ABI=PASS`)
+- **T&L Parity (`SSE1` vs `386`)**: `TNL_SSE1_ACTIVE=1`, `TNL_SSE1_US=25213`, `TNL_386_US=25075`, `MAX_ERR_X10000=0`, `COLOR_DIFF=0` (`M4A_TNL_PARITY=PASS`)
+- **Gold-Reference Scene CRC32 (Bit-Exact Match vs QEMU)**:
+  - `16BPP CRC32=0x4C649A0D` (`drawn=12 clip=1 px=132009 zfail=11919 afail=11200`)
+  - `32BPP CRC32=0xDC027101` (`px=132009 zfail=11919 afail=11200`)
+- **SW Rasterizer Benchmark (`640×480×16`)**: `BENCH_FRAMES=60`, `AVG_FRAME_US=139171`, `FPS_X10=71` (**7.1 FPS**), `FAULT=0` (`M4A_TEST=PASS`)

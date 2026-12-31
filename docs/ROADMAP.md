@@ -90,7 +90,13 @@ See [`docs/NV11_DDRAW_SPEC.md`](NV11_DDRAW_SPEC.md) for verified register maps, 
 ### Milestone 4 — Direct3D 7 (`D3DIM700.DLL`): SW-SSE1, 3dfx Voodoo2 12MB & GeForce2 MX (`NV11 Celsius`) *(In Progress)*
 See [`docs/D3D7_M4_SPEC.md`](D3D7_M4_SPEC.md) for the DX7 ABI audit, verified Voodoo2 `SST-2` register map, and phased verification plan.
 - **Phase 4-0 (`V2PROBE.EXE`)** *(Complete — Verified on Real PIII 500MHz + Voodoo2 12MB Hardware)*: Confirmed PCI `121A:0002`, `chuckRev=4`, `chuckMfg=1` (TSMC), `fbiConfig=2`, `fbiBoardID=4`, `vgaPassPowerOn=0`, `hardcodeBar0=0`, **`DAC_TYPE=ICS5342`** (`gclk1=0x79, vclk1=0x55, vclk7=0x71`), `VGA_PASS_MATCH=1`, `IDLE_AFTER=1`.
-- **Phase 4A (`D3DIM700.DLL` Core + SSE1 T&L + `SW-RGB`)**: Fix `DDDRAW.DLL` DX7 ABI (`DDSURFACEDESC2` 124B, Z-buffer/texture surfaces, `QueryInterface(IID_IDirect3D7)`); build Katmai SSE1 T&L + 16/32bpp software rasterizer (QEMU CI & Gold Reference).
+- **Phase 4A (`D3DIM700.DLL` Core + SSE1 T&L + `SW-RGB`)** *(Complete — Verified on Real PIII 500MHz Hardware)*: Fixed `DDDRAW.DLL` DX7 ABI (`DDSURFACEDESC2` 124B, Z-buffer/texture/mipmap surfaces, lazy `QueryInterface(IID_IDirect3D7)`); built Katmai SSE1 T&L + 16/32bpp software rasterizer (`175/175` Layer 1 w/ `20/20` zero-SSE2 C `.OBJ`s, `51/51` QEMU smoke). Real-HW `M4A_LOG.TXT`: `M4A_COM_ABI=PASS`, `M4A_TNL_PARITY=PASS` (`TNL_SSE1=25,213 µs`, `TNL_386=25,075 µs`, `MAX_ERR_X10000=0`, `COLOR_DIFF=0`), bit-exact `16BPP CRC32=0x4C649A0D` & `32BPP CRC32=0xDC027101`, `60` frames @ `7.1 FPS` (`139,171 µs/frame`), `FAULT=0`.
 - **Phase 4B (3dfx Voodoo2 12MB `SST-2` HAL)**: Freestanding CMDFIFO, HW triangle setup, dual-TMU multitexture, `640×480×16` / `800×600×16`, safe VGA pass-through restore.
 - **Phase 4C (GeForce2 MX `NV11 Celsius` `TnLHal`)**: Pull MIT `envytools`/`nouveau_vieux` `nv10_3d` refs; reuse Milestone 3B `PFIFO`/`PRAMIN` pushbuffer for HW T&L + `640×480`/`800×600`/`1024×768` (16/32bpp).
 - **Phase 4D (`DEMO3D.EXE` Stability Gate)**: Fixed-mode 20s 3D + GUS 44.1 kHz PCM/MIDI soak across all three backends.
+
+---
+
+## 4. Post-Milestone Backlog
+
+All deferred enhancements, DX7 SDK sample compatibility targets, hardware `Z24S8` Stencil Buffer (`NV11`), WinMM independent volume APIs, open-source SoundFont/TTF/USB pipelines, and out-of-scope decisions are consolidated in [`docs/TODO.md`](TODO.md) (scheduled after Milestones 0–4 are complete).

@@ -90,6 +90,7 @@ install(FILES "${HX_DPMILD32_NOLFN_EXE}"
 foreach(_PAIR
     "comctl32.dll:COMCTL32.DLL"
     "comdlg32.dll:COMDLG32.DLL"
+    "d3dim700.dll:D3DIM700.DLL"
     "dciman32.dll:DCIMAN32.DLL"
     "dinput.dll:DINPUT.DLL"
     "dsound.dll:DSOUND.DLL"
@@ -201,6 +202,7 @@ install(FILES
     "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/duser32.lib"
     "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/vesa32.lib"
     "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/dddraw.lib"
+    "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/d3dim700.lib"
     "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/dciman32.lib"
     "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/dinput.lib"
     "${CMAKE_ARCHIVE_OUTPUT_DIRECTORY}/comctl32.lib"
@@ -314,7 +316,7 @@ add_dependencies(hx_dist
     EDITPE EXTRMZ PESTUB SETMZHDR SHRMZHDR
     HDPMI STUBS DPMILDR MZSUPP
     DPMI PATCHNE DOSX MZSUPP16 NESUPP16 HXLDR32 SHDPMI HXHELP
-    dkrnl32_final dadvapi_final dgdi32_final duser32_final dddraw_final dciman32_final dinput_final
+    dkrnl32_final dadvapi_final dgdi32_final duser32_final dddraw_final d3dim700_final dciman32_final dinput_final
     comctl32_final comdlg32_final shell32_final ole32_final oleaut32_final
     winmm_final dsound_final ntlfnhlp_final version_final mpr_final msacm32_final iphlpapi_final ws2_32_final
 )

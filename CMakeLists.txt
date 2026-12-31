@@ -13,6 +13,7 @@ option(HX_ENABLE_SSE_MEMOPS "Use C Katmai SSE1 RtlMoveMemory/RtlFillMemory/RtlZe
 option(HX_ENABLE_GUS_HAL "Use C Unified GUS MAX / GF1 / SB16 Audio HAL in SB16.DLL (Milestone 2A)" ON)
 option(HX_ENABLE_DSOUND_MIXER "Use C Katmai SSE1 multi-voice software mixer in DSOUND.DLL (Milestone 2C)" ON)
 option(HX_ENABLE_DDRAW_ACCEL "Use C Katmai SSE1 DirectDraw blitter & fixes in DDDRAW.DLL (Milestone 3A)" ON)
+option(HX_ENABLE_D3D7 "Build freestanding D3DIM700.DLL Direct3D 7 runtime (Milestone 4A)" ON)
 
 # ============================================================
 # 1. Toolchain detection and configuration
@@ -82,6 +83,7 @@ message(STATUS "  SSE1 Memops (M1.5): ${HX_ENABLE_SSE_MEMOPS}")
 message(STATUS "  GUS Audio HAL (M2A): ${HX_ENABLE_GUS_HAL}")
 message(STATUS "  DSOUND Mixer (M2C):  ${HX_ENABLE_DSOUND_MIXER}")
 message(STATUS "  DDRAW Blitter (M3A): ${HX_ENABLE_DDRAW_ACCEL}")
+message(STATUS "  Direct3D 7 (M4A):   ${HX_ENABLE_D3D7}")
 message(STATUS "==============================================")
 
 # ============================================================

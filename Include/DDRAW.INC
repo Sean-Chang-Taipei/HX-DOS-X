@@ -126,6 +126,7 @@ DDSCAPS_PRIMARYSURFACE       equ 00000200h
 DDSCAPS_PRIMARYSURFACELEFT   equ 00000400h
 DDSCAPS_SYSTEMMEMORY         equ 00000800h
 DDSCAPS_TEXTURE              equ 00001000h
+DDSCAPS_3DDEVICE             equ 00002000h
 DDSCAPS_VIDEOMEMORY          equ 00004000h
 DDSCAPS_VISIBLE              equ 00008000h
 DDSCAPS_WRITEONLY            equ 00010000h
@@ -225,10 +226,27 @@ ddpfPixelFormat   DDPIXELFORMAT {}  ;/ pixel format description of the surface
 ddsCaps           DDSCAPS {}        ;/ direct draw surface capabilities
 DDSURFACEDESC ends
 
-DDSURFACEDESC2 struct				; for DDS 7
-		DDSURFACEDESC <>
-dwTextureStage DD ?					;        
+DDSURFACEDESC2 struct				; for DDS 7 (124 bytes)
+dwSize            DD ?              ; +0x00
+dwFlags           DD ?              ; +0x04
+dwHeight          DD ?              ; +0x08
+dwWidth           DD ?              ; +0x0C
+lPitch            DD ?              ; +0x10
+dwBackBufferCount DD ?              ; +0x14
+dwMipMapCount     DD ?              ; +0x18 (alias: dwRefreshRate)
+dwAlphaBitDepth   DD ?              ; +0x1C
+dwReserved        DD ?              ; +0x20
+lpSurface         DD ?              ; +0x24
+ddckCKDestOverlay DDCOLORKEY {?,?}  ; +0x28
+ddckCKDestBlt     DDCOLORKEY {?,?}  ; +0x30
+ddckCKSrcOverlay  DDCOLORKEY {?,?}  ; +0x38
+ddckCKSrcBlt      DDCOLORKEY {?,?}  ; +0x40
+ddpfPixelFormat   DDPIXELFORMAT {}  ; +0x48
+ddsCaps           DDSCAPS2 {}       ; +0x68 (16 bytes)
+dwTextureStage    DD ?              ; +0x78
 DDSURFACEDESC2 ends
+
+DDSD_TEXTURESTAGE	EQU	00100000h
 
 ;--- DDSURFACEDESC.dwFlags values
 

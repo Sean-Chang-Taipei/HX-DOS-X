@@ -1,0 +1,1008 @@
+/*
+ * HX-DOS-X Milestone 4 Phase 4A: Direct3D 7 COM Core (D3DIM700.DLL)
+ *
+ * Implements:
+ *   - IDirect3D7 (8 slots)
+ *   - IDirect3DDevice7 (49 slots)
+ *   - IDirect3DVertexBuffer7 (9 slots)
+ *   - HxD3D7Create entry point (loaded lazily by DDDRAW.DLL)
+ *
+ * Strictly freestanding C11 (-m32 -march=pentium3 -msse -mno-sse2).
+ * Zero SSE2, zero CRT / libgcc.
+ */
+
+#include "hx_d3d7_internal.h"
+
+/* ============================================================================
+ * Device Caps Builder
+ * ============================================================================ */
+static void fill_sw_devdesc7(HX_D3DDEVICEDESC7 *d) {
+    hx_d3d_memset(d, 0u, sizeof(*d));
+    d->dwDevCaps = HX_D3DDEVCAPS_FLOATTLVERTEX |
+                   HX_D3DDEVCAPS_EXECUTESYSTEMMEMORY |
+                   HX_D3DDEVCAPS_TLVERTEXSYSTEMMEMORY |
+                   HX_D3DDEVCAPS_TEXTURESYSTEMMEMORY |
+                   HX_D3DDEVCAPS_DRAWPRIMTLVERTEX |
+                   HX_D3DDEVCAPS_CANRENDERAFTERFLIP |
+                   HX_D3DDEVCAPS_DRAWPRIMITIVES2 |
+                   HX_D3DDEVCAPS_DRAWPRIMITIVES2EX;
+
+    HX_D3DPRIMCAPS pc;
+    hx_d3d_memset(&pc, 0u, sizeof(pc));
+    pc.dwSize               = sizeof(pc);
+    pc.dwMiscCaps           = HX_D3DPMISCCAPS_MASKZ | HX_D3DPMISCCAPS_CULLNONE |
+                              HX_D3DPMISCCAPS_CULLCW | HX_D3DPMISCCAPS_CULLCCW;
+    pc.dwRasterCaps         = HX_D3DPRASTERCAPS_ZTEST | HX_D3DPRASTERCAPS_SUBPIXEL |
+                              HX_D3DPRASTERCAPS_FOGVERTEX;
+    pc.dwZCmpCaps           = HX_D3DPCMPCAPS_ALL;
+    pc.dwSrcBlendCaps       = HX_D3DPBLENDCAPS_ALL;
+    pc.dwDestBlendCaps      = HX_D3DPBLENDCAPS_ALL;
+    pc.dwAlphaCmpCaps       = HX_D3DPCMPCAPS_ALL;
+    pc.dwShadeCaps          = HX_D3DPSHADECAPS_COLORGOURAUDRGB |
+                              HX_D3DPSHADECAPS_ALPHAFLATBLEND |
+                              HX_D3DPSHADECAPS_ALPHAGOURAUDBLEND |
+                              HX_D3DPSHADECAPS_FOGGOURAUD;
+    pc.dwTextureCaps        = HX_D3DPTEXTURECAPS_PERSPECTIVE |
+                              HX_D3DPTEXTURECAPS_POW2 |
+                              HX_D3DPTEXTURECAPS_ALPHA |
+                              HX_D3DPTEXTURECAPS_TRANSPARENCY;
+    pc.dwTextureFilterCaps  = HX_D3DPTFILTERCAPS_NEAREST | HX_D3DPTFILTERCAPS_LINEAR |
+                              HX_D3DPTFILTERCAPS_MINFPOINT | HX_D3DPTFILTERCAPS_MINFLINEAR |
+                              HX_D3DPTFILTERCAPS_MAGFPOINT | HX_D3DPTFILTERCAPS_MAGFLINEAR |
+                              HX_D3DPTFILTERCAPS_MIPFPOINT;
+    pc.dwTextureBlendCaps   = HX_D3DPTBLENDCAPS_DECAL | HX_D3DPTBLENDCAPS_MODULATE |
+                              HX_D3DPTBLENDCAPS_MODULATEALPHA | HX_D3DPTBLENDCAPS_COPY |
+                              HX_D3DPTBLENDCAPS_ADD;
+    pc.dwTextureAddressCaps = HX_D3DPTADDRESSCAPS_WRAP | HX_D3DPTADDRESSCAPS_MIRROR |
+                              HX_D3DPTADDRESSCAPS_CLAMP | HX_D3DPTADDRESSCAPS_INDEPENDENTUV;
+    d->dpcLineCaps = pc;
+    d->dpcTriCaps  = pc;
+
+    d->dwDeviceRenderBitDepth   = HX_DDBD_16 | HX_DDBD_32;
+    d->dwDeviceZBufferBitDepth  = HX_DDBD_16 | HX_DDBD_24 | HX_DDBD_32;
+    d->dwMinTextureWidth        = 1u;
+    d->dwMinTextureHeight       = 1u;
+    d->dwMaxTextureWidth        = 2048u;
+    d->dwMaxTextureHeight       = 2048u;
+    d->dwMaxTextureRepeat       = 256u;
+    d->dwMaxTextureAspectRatio  = 256u;
+    d->dwMaxAnisotropy          = 1u;
+    d->dwFVFCaps                = 2u; /* 2 texture coordinate sets */
+    d->dwTextureOpCaps          = HX_D3DTEXOPCAPS_SELECTARG1 | HX_D3DTEXOPCAPS_SELECTARG2 |
+                                  HX_D3DTEXOPCAPS_MODULATE | HX_D3DTEXOPCAPS_MODULATE2X |
+                                  HX_D3DTEXOPCAPS_ADD | HX_D3DTEXOPCAPS_ADDSIGNED |
+                                  HX_D3DTEXOPCAPS_BLENDDIFFUSEALPHA |
+                                  HX_D3DTEXOPCAPS_BLENDTEXTUREALPHA |
+                                  HX_D3DTEXOPCAPS_BLENDCURRENTALPHA;
+    d->wMaxTextureBlendStages   = 2u;
+    d->wMaxSimultaneousTextures = 2u;
+    d->dwMaxActiveLights        = HX_D3D7_MAX_LIGHTS;
+    d->dvMaxVertexW             = 10000.0f;
+    d->deviceGUID               = HX_IID_IDirect3DRGBDevice;
+    d->dwVertexProcessingCaps   = HX_D3DVTXPCAPS_MATERIALSOURCE7 |
+                                  HX_D3DVTXPCAPS_DIRECTIONALLIGHTS |
+                                  HX_D3DVTXPCAPS_POSITIONALLIGHTS |
+                                  HX_D3DVTXPCAPS_LOCALVIEWER;
+}
+
+/* ============================================================================
+ * Surface Lock / Unlock Helpers
+ * ============================================================================ */
+static void unlock_rt(HX_D3D7_DEVICE *dev) {
+    if (dev->rt.rt_locked && dev->rt.rt_surf) {
+        dev->rt.rt_surf->lpVtbl->Unlock(dev->rt.rt_surf, HX_NULL);
+        dev->rt.rt_locked = 0u;
+        dev->rt.rt_bits = HX_NULL;
+    }
+    if (dev->rt.zb_locked && dev->rt.zb_surf) {
+        dev->rt.zb_surf->lpVtbl->Unlock(dev->rt.zb_surf, HX_NULL);
+        dev->rt.zb_locked = 0u;
+        dev->rt.zb_bits = HX_NULL;
+    }
+}
+
+static uint32_t lock_rt(HX_D3D7_DEVICE *dev) {
+    if (!dev->rt.rt_surf) return HX_E_FAIL;
+    if (!dev->rt.rt_locked) {
+        HX_DDSURFACEDESC2 sd;
+        hx_d3d_memset(&sd, 0u, sizeof(sd));
+        sd.dwSize = sizeof(sd);
+        if (dev->rt.rt_surf->lpVtbl->Lock(dev->rt.rt_surf, HX_NULL, &sd, HX_DDLOCK_WAIT, HX_NULL) != HX_DD_OK) {
+            return HX_E_FAIL;
+        }
+        dev->rt.rt_bits   = (uint8_t *)sd.lpSurface;
+        dev->rt.rt_pitch  = sd.lPitch;
+        dev->rt.width     = sd.dwWidth;
+        dev->rt.height    = sd.dwHeight;
+        dev->rt.rt_bpp    = sd.ddpfPixelFormat.dwRGBBitCount;
+        dev->rt.rt_rmask  = sd.ddpfPixelFormat.dwRBitMask;
+        dev->rt.rt_gmask  = sd.ddpfPixelFormat.dwGBitMask;
+        dev->rt.rt_bmask  = sd.ddpfPixelFormat.dwBBitMask;
+        dev->rt.rt_locked = 1u;
+    }
+    if (dev->rt.zb_surf && !dev->rt.zb_locked) {
+        HX_DDSURFACEDESC2 zd;
+        hx_d3d_memset(&zd, 0u, sizeof(zd));
+        zd.dwSize = sizeof(zd);
+        if (dev->rt.zb_surf->lpVtbl->Lock(dev->rt.zb_surf, HX_NULL, &zd, HX_DDLOCK_WAIT, HX_NULL) == HX_DD_OK) {
+            dev->rt.zb_bits   = (uint8_t *)zd.lpSurface;
+            dev->rt.zb_pitch  = zd.lPitch;
+            dev->rt.zb_bpp    = zd.ddpfPixelFormat.dwRGBBitCount;
+            dev->rt.zb_locked = 1u;
+        }
+    }
+    return HX_D3D_OK;
+}
+
+static void unlock_textures(HX_D3D7_DEVICE *dev) {
+    for (uint32_t s = 0u; s < HX_D3D7_MAX_STAGES; s++) {
+        HX_D3D7_TEX_VIEW *tv = &dev->tex_view[s];
+        if (tv->locked && tv->surf) {
+            tv->surf->lpVtbl->Unlock(tv->surf, HX_NULL);
+            tv->surf->lpVtbl->Release(tv->surf);
+        }
+        hx_d3d_memset(tv, 0u, sizeof(*tv));
+    }
+}
+
+static void sync_textures(HX_D3D7_DEVICE *dev) {
+    if (!dev->tex_dirty) return;
+    unlock_textures(dev);
+    for (uint32_t s = 0u; s < HX_D3D7_MAX_STAGES; s++) {
+        HX_DDS7 *ts = dev->textures[s];
+        if (!ts) continue;
+        HX_DDSURFACEDESC2 td;
+        hx_d3d_memset(&td, 0u, sizeof(td));
+        td.dwSize = sizeof(td);
+        if (ts->lpVtbl->Lock(ts, HX_NULL, &td, HX_DDLOCK_WAIT, HX_NULL) == HX_DD_OK) {
+            HX_D3D7_TEX_VIEW *tv = &dev->tex_view[s];
+            ts->lpVtbl->AddRef(ts);
+            tv->surf   = ts;
+            tv->bits   = (uint8_t *)td.lpSurface;
+            tv->pitch  = td.lPitch;
+            tv->width  = td.dwWidth;
+            tv->height = td.dwHeight;
+            tv->bpp    = td.ddpfPixelFormat.dwRGBBitCount;
+            tv->rmask  = td.ddpfPixelFormat.dwRBitMask;
+            tv->gmask  = td.ddpfPixelFormat.dwGBitMask;
+            tv->bmask  = td.ddpfPixelFormat.dwBBitMask;
+            tv->amask  = td.ddpfPixelFormat.dwRGBAlphaBitMask;
+            tv->locked = 1u;
+            HX_DDCOLORKEY ck;
+            hx_d3d_memset(&ck, 0u, sizeof(ck));
+            if (ts->lpVtbl->GetColorKey(ts, 8u /* DDCKEY_SRCBLT */, &ck) == HX_DD_OK) {
+                tv->ck_low  = ck.dwColorSpaceLowValue;
+                tv->ck_high = ck.dwColorSpaceHighValue;
+                tv->ck_enable = (tv->ck_low != 0u || tv->ck_high != 0u) ? 1u : 0u;
+            }
+        }
+    }
+    dev->tex_dirty = 0u;
+}
+
+static void attach_render_target(HX_D3D7_DEVICE *dev, HX_DDS7 *rt) {
+    unlock_rt(dev);
+    if (dev->rt.zb_surf) {
+        dev->rt.zb_surf->lpVtbl->Release(dev->rt.zb_surf);
+        dev->rt.zb_surf = HX_NULL;
+    }
+    if (dev->rt.rt_surf) {
+        dev->rt.rt_surf->lpVtbl->Release(dev->rt.rt_surf);
+        dev->rt.rt_surf = HX_NULL;
+    }
+    if (!rt) return;
+
+    rt->lpVtbl->AddRef(rt);
+    dev->rt.rt_surf = rt;
+
+    HX_DDSURFACEDESC2 sd;
+    hx_d3d_memset(&sd, 0u, sizeof(sd));
+    sd.dwSize = sizeof(sd);
+    if (rt->lpVtbl->GetSurfaceDesc(rt, &sd) == HX_DD_OK) {
+        dev->rt.width   = sd.dwWidth;
+        dev->rt.height  = sd.dwHeight;
+        dev->rt.rt_bpp  = sd.ddpfPixelFormat.dwRGBBitCount;
+        dev->vp.dwX     = 0u;
+        dev->vp.dwY     = 0u;
+        dev->vp.dwWidth = sd.dwWidth;
+        dev->vp.dwHeight= sd.dwHeight;
+        dev->vp.dvMinZ  = 0.0f;
+        dev->vp.dvMaxZ  = 1.0f;
+    }
+
+    HX_DDSCAPS2 zcaps;
+    hx_d3d_memset(&zcaps, 0u, sizeof(zcaps));
+    zcaps.dwCaps = HX_DDSCAPS_ZBUFFER;
+    HX_DDS7 *zb = HX_NULL;
+    if (rt->lpVtbl->GetAttachedSurface(rt, &zcaps, (void **)&zb) == HX_DD_OK && zb) {
+        dev->rt.zb_surf = zb; /* GetAttachedSurface already AddRef'd */
+    }
+}
+
+static void init_default_state(HX_D3D7_DEVICE *dev) {
+    hx_d3d7_mat4_identity(&dev->mat_world);
+    hx_d3d7_mat4_identity(&dev->mat_view);
+    hx_d3d7_mat4_identity(&dev->mat_proj);
+    hx_d3d7_mat4_identity(&dev->mat_wv);
+    hx_d3d7_mat4_identity(&dev->mat_wvp);
+    dev->mat_dirty = 0u;
+
+    hx_d3d_memset(&dev->material, 0u, sizeof(dev->material));
+    dev->material.diffuse.r = 1.0f; dev->material.diffuse.g = 1.0f;
+    dev->material.diffuse.b = 1.0f; dev->material.diffuse.a = 1.0f;
+    dev->material.ambient.r = 1.0f; dev->material.ambient.g = 1.0f;
+    dev->material.ambient.b = 1.0f; dev->material.ambient.a = 1.0f;
+
+    hx_d3d_memset(dev->rs, 0u, sizeof(dev->rs));
+    dev->rs[HX_D3DRS_ZENABLE]          = dev->rt.zb_surf ? HX_D3DZB_TRUE : HX_D3DZB_FALSE;
+    dev->rs[HX_D3DRS_FILLMODE]         = HX_D3DFILL_SOLID;
+    dev->rs[HX_D3DRS_SHADEMODE]        = HX_D3DSHADE_GOURAUD;
+    dev->rs[HX_D3DRS_ZWRITEENABLE]     = 1u;
+    dev->rs[HX_D3DRS_ALPHATESTENABLE]  = 0u;
+    dev->rs[HX_D3DRS_SRCBLEND]         = HX_D3DBLEND_ONE;
+    dev->rs[HX_D3DRS_DESTBLEND]        = HX_D3DBLEND_ZERO;
+    dev->rs[HX_D3DRS_CULLMODE]         = HX_D3DCULL_CCW;
+    dev->rs[HX_D3DRS_ZFUNC]            = HX_D3DCMP_LESSEQUAL;
+    dev->rs[HX_D3DRS_ALPHAREF]         = 0u;
+    dev->rs[HX_D3DRS_ALPHAFUNC]        = HX_D3DCMP_ALWAYS;
+    dev->rs[HX_D3DRS_ALPHABLENDENABLE] = 0u;
+    dev->rs[HX_D3DRS_FOGENABLE]        = 0u;
+    dev->rs[HX_D3DRS_SPECULARENABLE]   = 0u;
+    dev->rs[HX_D3DRS_TEXTUREFACTOR]    = 0xFFFFFFFFu;
+    dev->rs[HX_D3DRS_CLIPPING]         = 1u;
+    dev->rs[HX_D3DRS_LIGHTING]         = 1u;
+    dev->rs[HX_D3DRS_AMBIENT]          = 0u;
+    dev->rs[HX_D3DRS_COLORVERTEX]      = 1u;
+    dev->rs[HX_D3DRS_NORMALIZENORMALS] = 1u;
+    dev->rs[HX_D3DRS_DIFFUSEMATERIALSOURCE]  = HX_D3DMCS_COLOR1;
+    dev->rs[HX_D3DRS_SPECULARMATERIALSOURCE] = HX_D3DMCS_COLOR2;
+    dev->rs[HX_D3DRS_AMBIENTMATERIALSOURCE]  = HX_D3DMCS_MATERIAL;
+    dev->rs[HX_D3DRS_EMISSIVEMATERIALSOURCE] = HX_D3DMCS_MATERIAL;
+
+    for (uint32_t s = 0u; s < HX_D3D7_MAX_STAGES; s++) {
+        hx_d3d_memset(dev->tss[s], 0u, sizeof(dev->tss[s]));
+        dev->tss[s][HX_D3DTSS_COLOROP]       = (s == 0u) ? HX_D3DTOP_MODULATE : HX_D3DTOP_DISABLE;
+        dev->tss[s][HX_D3DTSS_COLORARG1]     = HX_D3DTA_TEXTURE;
+        dev->tss[s][HX_D3DTSS_COLORARG2]     = HX_D3DTA_CURRENT;
+        dev->tss[s][HX_D3DTSS_ALPHAOP]       = (s == 0u) ? HX_D3DTOP_SELECTARG1 : HX_D3DTOP_DISABLE;
+        dev->tss[s][HX_D3DTSS_ALPHAARG1]     = HX_D3DTA_TEXTURE;
+        dev->tss[s][HX_D3DTSS_ALPHAARG2]     = HX_D3DTA_CURRENT;
+        dev->tss[s][HX_D3DTSS_TEXCOORDINDEX] = s;
+        dev->tss[s][HX_D3DTSS_ADDRESSU]      = HX_D3DTADDRESS_WRAP;
+        dev->tss[s][HX_D3DTSS_ADDRESSV]      = HX_D3DTADDRESS_WRAP;
+        dev->tss[s][HX_D3DTSS_MAGFILTER]     = HX_D3DTFG_POINT;
+        dev->tss[s][HX_D3DTSS_MINFILTER]     = HX_D3DTFN_POINT;
+        dev->tss[s][HX_D3DTSS_MIPFILTER]     = HX_D3DTFP_NONE;
+    }
+}
+
+/* ============================================================================
+ * IDirect3DVertexBuffer7 Implementation
+ * ============================================================================ */
+static uint32_t HX_STDCALL vb7_qi(HX_ID3DVB7 *pThis, const hx_guid_t *riid, void **ppv) {
+    if (!ppv || !riid) return HX_E_INVALIDARG;
+    if (hx_d3d_guid_eq(riid, &HX_IID_IUnknown) ||
+        hx_d3d_guid_eq(riid, &HX_IID_IDirect3DVertexBuffer7)) {
+        *ppv = pThis;
+        pThis->lpVtbl->AddRef(pThis);
+        return HX_S_OK;
+    }
+    *ppv = HX_NULL;
+    return HX_E_NOINTERFACE;
+}
+
+static uint32_t HX_STDCALL vb7_addref(HX_ID3DVB7 *pThis) {
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)pThis;
+    return ++vb->ref_count;
+}
+
+static uint32_t HX_STDCALL vb7_release(HX_ID3DVB7 *pThis) {
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)pThis;
+    uint32_t rc = --vb->ref_count;
+    if (rc == 0u) {
+        if (vb->data) VirtualFree(vb->data, 0u, HX_MEM_RELEASE);
+        VirtualFree(vb, 0u, HX_MEM_RELEASE);
+    }
+    return rc;
+}
+
+static uint32_t HX_STDCALL vb7_lock(HX_ID3DVB7 *pThis, uint32_t flags, void **ppData, uint32_t *pSize) {
+    (void)flags;
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)pThis;
+    if (!ppData) return HX_E_INVALIDARG;
+    *ppData = vb->data;
+    if (pSize) *pSize = vb->byte_size;
+    vb->locked = 1u;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL vb7_unlock(HX_ID3DVB7 *pThis) {
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)pThis;
+    vb->locked = 0u;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL vb7_process_vertices(HX_ID3DVB7 *pThis, uint32_t vop,
+                                                uint32_t dstIdx, uint32_t count,
+                                                HX_ID3DVB7 *pSrcVB, uint32_t srcIdx,
+                                                HX_ID3DDEVICE7 *pDev, uint32_t flags) {
+    (void)vop; (void)flags;
+    HX_D3D7_VB *dst = (HX_D3D7_VB *)pThis;
+    HX_D3D7_VB *src = (HX_D3D7_VB *)pSrcVB;
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pDev;
+    if (!dst || !src || !dev || !dst->data || !src->data) return HX_E_INVALIDARG;
+    if (srcIdx + count > src->desc.dwNumVertices || dstIdx + count > dst->desc.dwNumVertices) {
+        return HX_E_INVALIDARG;
+    }
+
+    uint32_t done = 0u;
+    while (done < count) {
+        uint32_t chunk = count - done;
+        if (chunk > dev->cvert_cap) chunk = dev->cvert_cap;
+        hx_d3d7_tnl_batch(dev, src->desc.dwFVF, src->data, src->stride, HX_NULL,
+                          srcIdx + done, chunk, dev->cvert_buf);
+        for (uint32_t i = 0u; i < chunk; i++) {
+            hx_d3d7_cvert_to_tlvert(dev, &dev->cvert_buf[i], dst->desc.dwFVF,
+                                    dst->data + (dstIdx + done + i) * dst->stride);
+        }
+        done += chunk;
+    }
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL vb7_get_desc(HX_ID3DVB7 *pThis, HX_D3DVERTEXBUFFERDESC *pDesc) {
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)pThis;
+    if (!pDesc) return HX_E_INVALIDARG;
+    *pDesc = vb->desc;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL vb7_optimize(HX_ID3DVB7 *pThis, HX_ID3DDEVICE7 *pDev, uint32_t flags) {
+    (void)pThis; (void)pDev; (void)flags;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL vb7_process_strided(HX_ID3DVB7 *pThis, uint32_t vop,
+                                               uint32_t dstIdx, uint32_t count,
+                                               HX_D3DDRAWPRIMITIVESTRIDEDDATA *pData,
+                                               uint32_t fvf, HX_ID3DDEVICE7 *pDev, uint32_t flags) {
+    (void)vop; (void)flags;
+    HX_D3D7_VB *dst = (HX_D3D7_VB *)pThis;
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pDev;
+    if (!dst || !pData || !dev || !dst->data) return HX_E_INVALIDARG;
+    if (dstIdx + count > dst->desc.dwNumVertices) return HX_E_INVALIDARG;
+
+    uint32_t done = 0u;
+    while (done < count) {
+        uint32_t chunk = count - done;
+        if (chunk > dev->cvert_cap) chunk = dev->cvert_cap;
+        hx_d3d7_tnl_batch(dev, fvf, HX_NULL, 0u, pData, done, chunk, dev->cvert_buf);
+        for (uint32_t i = 0u; i < chunk; i++) {
+            hx_d3d7_cvert_to_tlvert(dev, &dev->cvert_buf[i], dst->desc.dwFVF,
+                                    dst->data + (dstIdx + done + i) * dst->stride);
+        }
+        done += chunk;
+    }
+    return HX_D3D_OK;
+}
+
+static const HX_ID3DVB7_VTBL g_vb7_vtbl = {
+    vb7_qi, vb7_addref, vb7_release,
+    vb7_lock, vb7_unlock, vb7_process_vertices,
+    vb7_get_desc, vb7_optimize, vb7_process_strided
+};
+
+/* ============================================================================
+ * IDirect3DDevice7 Implementation (49 slots)
+ * ============================================================================ */
+static uint32_t HX_STDCALL dev7_qi(HX_ID3DDEVICE7 *pThis, const hx_guid_t *riid, void **ppv) {
+    if (!ppv || !riid) return HX_E_INVALIDARG;
+    if (hx_d3d_guid_eq(riid, &HX_IID_IUnknown) ||
+        hx_d3d_guid_eq(riid, &HX_IID_IDirect3DDevice7)) {
+        *ppv = pThis;
+        pThis->lpVtbl->AddRef(pThis);
+        return HX_S_OK;
+    }
+    *ppv = HX_NULL;
+    return HX_E_NOINTERFACE;
+}
+
+static uint32_t HX_STDCALL dev7_addref(HX_ID3DDEVICE7 *pThis) {
+    return ++((HX_D3D7_DEVICE *)pThis)->ref_count;
+}
+
+static uint32_t HX_STDCALL dev7_release(HX_ID3DDEVICE7 *pThis) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    uint32_t rc = --dev->ref_count;
+    if (rc == 0u) {
+        if (dev->in_scene) {
+            unlock_textures(dev);
+            unlock_rt(dev);
+            dev->in_scene = 0u;
+        }
+        for (uint32_t s = 0u; s < HX_D3D7_MAX_STAGES; s++) {
+            if (dev->textures[s]) {
+                dev->textures[s]->lpVtbl->Release(dev->textures[s]);
+                dev->textures[s] = HX_NULL;
+            }
+        }
+        if (dev->rt.zb_surf) dev->rt.zb_surf->lpVtbl->Release(dev->rt.zb_surf);
+        if (dev->rt.rt_surf) dev->rt.rt_surf->lpVtbl->Release(dev->rt.rt_surf);
+        if (dev->backend && dev->backend->destroy) dev->backend->destroy(dev);
+        if (dev->cvert_buf) VirtualFree(dev->cvert_buf, 0u, HX_MEM_RELEASE);
+        VirtualFree(dev, 0u, HX_MEM_RELEASE);
+    }
+    return rc;
+}
+
+static uint32_t HX_STDCALL dev7_get_caps(HX_ID3DDEVICE7 *pThis, HX_D3DDEVICEDESC7 *pDesc) {
+    (void)pThis;
+    if (!pDesc) return HX_E_INVALIDARG;
+    fill_sw_devdesc7(pDesc);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_enum_tex_fmts(HX_ID3DDEVICE7 *pThis, HX_D3DENUMPIXELFORMATSCALLBACK cb, void *ctx) {
+    (void)pThis;
+    if (!cb) return HX_E_INVALIDARG;
+    static const HX_DDPIXELFORMAT fmts[5] = {
+        { 32u, HX_DDPF_RGB, 0u, 16u, 0xF800u, 0x07E0u, 0x001Fu, 0x0000u }, /* RGB565 */
+        { 32u, HX_DDPF_RGB | HX_DDPF_ALPHAPIXELS, 0u, 16u, 0x7C00u, 0x03E0u, 0x001Fu, 0x8000u }, /* ARGB1555 */
+        { 32u, HX_DDPF_RGB | HX_DDPF_ALPHAPIXELS, 0u, 16u, 0x0F00u, 0x00F0u, 0x000Fu, 0xF000u }, /* ARGB4444 */
+        { 32u, HX_DDPF_RGB, 0u, 32u, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0x00000000u }, /* XRGB8888 */
+        { 32u, HX_DDPF_RGB | HX_DDPF_ALPHAPIXELS, 0u, 32u, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, 0xFF000000u } /* ARGB8888 */
+    };
+    for (uint32_t i = 0u; i < 5u; i++) {
+        HX_DDPIXELFORMAT pf = fmts[i];
+        if (cb(&pf, ctx) == HX_D3DENUMRET_CANCEL) break;
+    }
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_begin_scene(HX_ID3DDEVICE7 *pThis) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (dev->in_scene) return HX_D3DERR_SCENE_IN_SCENE;
+    if (lock_rt(dev) != HX_D3D_OK) return HX_E_FAIL;
+    dev->in_scene = 1u;
+    dev->tex_dirty = 1u;
+    return dev->backend->begin_scene(dev);
+}
+
+static uint32_t HX_STDCALL dev7_end_scene(HX_ID3DDEVICE7 *pThis) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!dev->in_scene) return HX_D3DERR_SCENE_NOT_IN_SCENE;
+    uint32_t hr = dev->backend->end_scene(dev);
+    unlock_textures(dev);
+    unlock_rt(dev);
+    dev->in_scene = 0u;
+    dev->stats.frame_count++;
+    return hr;
+}
+
+static uint32_t HX_STDCALL dev7_get_d3d(HX_ID3DDEVICE7 *pThis, HX_ID3D7 **ppD3D) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!ppD3D) return HX_E_INVALIDARG;
+    *ppD3D = (HX_ID3D7 *)dev->d3d7;
+    dev->d3d7->lpVtbl->AddRef((HX_ID3D7 *)dev->d3d7);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_rt(HX_ID3DDEVICE7 *pThis, HX_DDS7 *pSurf, uint32_t dwFlags) {
+    (void)dwFlags;
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!pSurf) return HX_E_INVALIDARG;
+    attach_render_target(dev, pSurf);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_rt(HX_ID3DDEVICE7 *pThis, HX_DDS7 **ppSurf) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!ppSurf) return HX_E_INVALIDARG;
+    *ppSurf = dev->rt.rt_surf;
+    if (dev->rt.rt_surf) dev->rt.rt_surf->lpVtbl->AddRef(dev->rt.rt_surf);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_clear(HX_ID3DDEVICE7 *pThis, uint32_t count, HX_D3DRECT *rects,
+                                      uint32_t flags, HX_D3DCOLOR color, float z, uint32_t stencil) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    uint32_t temp_lock = 0u;
+    if (!dev->rt.rt_locked) {
+        if (lock_rt(dev) != HX_D3D_OK) return HX_E_FAIL;
+        temp_lock = 1u;
+    }
+    uint32_t hr = dev->backend->clear(dev, count, rects, flags, color, z, stencil);
+    if (temp_lock) unlock_rt(dev);
+    dev->stats.clear_calls++;
+    return hr;
+}
+
+static uint32_t HX_STDCALL dev7_set_transform(HX_ID3DDEVICE7 *pThis, uint32_t state, HX_D3DMATRIX *m) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!m) return HX_E_INVALIDARG;
+    if (state == HX_D3DTS_WORLD)           dev->mat_world = *m;
+    else if (state == HX_D3DTS_VIEW)       dev->mat_view  = *m;
+    else if (state == HX_D3DTS_PROJECTION) dev->mat_proj  = *m;
+    else return HX_D3D_OK;
+    dev->mat_dirty = 1u;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_transform(HX_ID3DDEVICE7 *pThis, uint32_t state, HX_D3DMATRIX *m) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!m) return HX_E_INVALIDARG;
+    if (state == HX_D3DTS_WORLD)           *m = dev->mat_world;
+    else if (state == HX_D3DTS_VIEW)       *m = dev->mat_view;
+    else if (state == HX_D3DTS_PROJECTION) *m = dev->mat_proj;
+    else hx_d3d7_mat4_identity(m);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_viewport(HX_ID3DDEVICE7 *pThis, HX_D3DVIEWPORT7 *data) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!data) return HX_E_INVALIDARG;
+    dev->vp = *data;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_mul_transform(HX_ID3DDEVICE7 *pThis, uint32_t state, HX_D3DMATRIX *m) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!m) return HX_E_INVALIDARG;
+    HX_D3DMATRIX *dst = HX_NULL;
+    if (state == HX_D3DTS_WORLD)           dst = &dev->mat_world;
+    else if (state == HX_D3DTS_VIEW)       dst = &dev->mat_view;
+    else if (state == HX_D3DTS_PROJECTION) dst = &dev->mat_proj;
+    else return HX_D3D_OK;
+    if (dev->use_sse1) hx_d3d7_mat4_mul_sse1(dst, m, dst);
+    else               hx_d3d7_mat4_mul_scalar(dst, m, dst);
+    dev->mat_dirty = 1u;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_viewport(HX_ID3DDEVICE7 *pThis, HX_D3DVIEWPORT7 *data) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!data) return HX_E_INVALIDARG;
+    *data = dev->vp;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_material(HX_ID3DDEVICE7 *pThis, HX_D3DMATERIAL7 *data) {
+    if (!data) return HX_E_INVALIDARG;
+    ((HX_D3D7_DEVICE *)pThis)->material = *data;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_material(HX_ID3DDEVICE7 *pThis, HX_D3DMATERIAL7 *data) {
+    if (!data) return HX_E_INVALIDARG;
+    *data = ((HX_D3D7_DEVICE *)pThis)->material;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_light(HX_ID3DDEVICE7 *pThis, uint32_t idx, HX_D3DLIGHT7 *data) {
+    if (!data || idx >= HX_D3D7_MAX_LIGHTS) return HX_E_INVALIDARG;
+    ((HX_D3D7_DEVICE *)pThis)->lights[idx] = *data;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_light(HX_ID3DDEVICE7 *pThis, uint32_t idx, HX_D3DLIGHT7 *data) {
+    if (!data || idx >= HX_D3D7_MAX_LIGHTS) return HX_E_INVALIDARG;
+    *data = ((HX_D3D7_DEVICE *)pThis)->lights[idx];
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_rs(HX_ID3DDEVICE7 *pThis, uint32_t type, uint32_t val) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (type < HX_D3DRS_MAX) {
+        dev->rs[type] = val;
+        if (type == HX_D3DRS_TEXTUREADDRESS) {
+            dev->tss[0][HX_D3DTSS_ADDRESSU] = val;
+            dev->tss[0][HX_D3DTSS_ADDRESSV] = val;
+        }
+    }
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_rs(HX_ID3DDEVICE7 *pThis, uint32_t type, uint32_t *pVal) {
+    if (!pVal) return HX_E_INVALIDARG;
+    *pVal = (type < HX_D3DRS_MAX) ? ((HX_D3D7_DEVICE *)pThis)->rs[type] : 0u;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_begin_sb(HX_ID3DDEVICE7 *pThis) { (void)pThis; return HX_E_NOTIMPL; }
+static uint32_t HX_STDCALL dev7_end_sb(HX_ID3DDEVICE7 *pThis, uint32_t *p) { (void)pThis; (void)p; return HX_E_NOTIMPL; }
+static uint32_t HX_STDCALL dev7_preload(HX_ID3DDEVICE7 *pThis, HX_DDS7 *s) { (void)pThis; (void)s; return HX_D3D_OK; }
+
+static uint32_t draw_common(HX_D3D7_DEVICE *dev, uint32_t primType, uint32_t fvf,
+                            const uint8_t *verts, uint32_t vertCount,
+                            const HX_D3DDRAWPRIMITIVESTRIDEDDATA *strided,
+                            const uint16_t *indices, uint32_t idxCount) {
+    if (!dev->in_scene) return HX_D3DERR_SCENE_NOT_IN_SCENE;
+    if (vertCount == 0u || (!verts && !strided)) return HX_E_INVALIDARG;
+    if (vertCount > dev->cvert_cap) vertCount = dev->cvert_cap;
+
+    sync_textures(dev);
+
+    uint32_t stride = strided ? 0u : hx_d3d_fvf_stride(fvf);
+    uint32_t is_pre = ((fvf & HX_D3DFVF_POSITION_MASK) == HX_D3DFVF_XYZRHW) ? 1u : 0u;
+
+    hx_d3d7_tnl_batch(dev, fvf, verts, stride, strided, 0u, vertCount, dev->cvert_buf);
+    hx_d3d7_draw_primitives(dev, primType, dev->cvert_buf, vertCount, indices, idxCount, is_pre);
+    dev->stats.draw_calls++;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_draw_prim(HX_ID3DDEVICE7 *pThis, uint32_t primType, uint32_t fvf,
+                                          void *verts, uint32_t vertCount, uint32_t flags) {
+    (void)flags;
+    return draw_common((HX_D3D7_DEVICE *)pThis, primType, fvf, (const uint8_t *)verts,
+                       vertCount, HX_NULL, HX_NULL, 0u);
+}
+
+static uint32_t HX_STDCALL dev7_draw_indexed_prim(HX_ID3DDEVICE7 *pThis, uint32_t primType, uint32_t fvf,
+                                                  void *verts, uint32_t vertCount,
+                                                  uint16_t *indices, uint32_t idxCount, uint32_t flags) {
+    (void)flags;
+    if (!indices || idxCount == 0u) return HX_E_INVALIDARG;
+    return draw_common((HX_D3D7_DEVICE *)pThis, primType, fvf, (const uint8_t *)verts,
+                       vertCount, HX_NULL, indices, idxCount);
+}
+
+static uint32_t HX_STDCALL dev7_set_clip_status(HX_ID3DDEVICE7 *pThis, HX_D3DCLIPSTATUS *p) {
+    if (!p) return HX_E_INVALIDARG;
+    ((HX_D3D7_DEVICE *)pThis)->clip_status = *p;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_clip_status(HX_ID3DDEVICE7 *pThis, HX_D3DCLIPSTATUS *p) {
+    if (!p) return HX_E_INVALIDARG;
+    *p = ((HX_D3D7_DEVICE *)pThis)->clip_status;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_draw_prim_strided(HX_ID3DDEVICE7 *pThis, uint32_t primType, uint32_t fvf,
+                                                  HX_D3DDRAWPRIMITIVESTRIDEDDATA *pStrided,
+                                                  uint32_t vertCount, uint32_t flags) {
+    (void)flags;
+    return draw_common((HX_D3D7_DEVICE *)pThis, primType, fvf, HX_NULL,
+                       vertCount, pStrided, HX_NULL, 0u);
+}
+
+static uint32_t HX_STDCALL dev7_draw_indexed_strided(HX_ID3DDEVICE7 *pThis, uint32_t primType, uint32_t fvf,
+                                                     HX_D3DDRAWPRIMITIVESTRIDEDDATA *pStrided,
+                                                     uint32_t vertCount, uint16_t *indices, uint32_t idxCount,
+                                                     uint32_t flags) {
+    (void)flags;
+    if (!indices || idxCount == 0u) return HX_E_INVALIDARG;
+    return draw_common((HX_D3D7_DEVICE *)pThis, primType, fvf, HX_NULL,
+                       vertCount, pStrided, indices, idxCount);
+}
+
+static uint32_t HX_STDCALL dev7_draw_prim_vb(HX_ID3DDEVICE7 *pThis, uint32_t primType,
+                                             HX_ID3DVB7 *pVB, uint32_t startVert, uint32_t vertCount,
+                                             uint32_t flags) {
+    (void)flags;
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)pVB;
+    if (!vb || !vb->data || startVert + vertCount > vb->desc.dwNumVertices) return HX_E_INVALIDARG;
+    return draw_common((HX_D3D7_DEVICE *)pThis, primType, vb->desc.dwFVF,
+                       vb->data + startVert * vb->stride, vertCount, HX_NULL, HX_NULL, 0u);
+}
+
+static uint32_t HX_STDCALL dev7_draw_indexed_vb(HX_ID3DDEVICE7 *pThis, uint32_t primType,
+                                                HX_ID3DVB7 *pVB, uint32_t startVert, uint32_t vertCount,
+                                                uint16_t *indices, uint32_t idxCount, uint32_t flags) {
+    (void)flags;
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)pVB;
+    if (!vb || !vb->data || !indices || idxCount == 0u) return HX_E_INVALIDARG;
+    if (startVert + vertCount > vb->desc.dwNumVertices) return HX_E_INVALIDARG;
+    return draw_common((HX_D3D7_DEVICE *)pThis, primType, vb->desc.dwFVF,
+                       vb->data + startVert * vb->stride, vertCount, HX_NULL, indices, idxCount);
+}
+
+static uint32_t HX_STDCALL dev7_compute_sphere_vis(HX_ID3DDEVICE7 *pThis, HX_D3DVECTOR *centers,
+                                                   float *radii, uint32_t count, uint32_t flags, uint32_t *ret) {
+    (void)pThis; (void)centers; (void)radii; (void)flags;
+    if (!ret) return HX_E_INVALIDARG;
+    for (uint32_t i = 0u; i < count; i++) ret[i] = 0u; /* inside frustum */
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_texture(HX_ID3DDEVICE7 *pThis, uint32_t stage, HX_DDS7 **ppSurf) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (!ppSurf || stage >= HX_D3D7_MAX_STAGES) return HX_E_INVALIDARG;
+    *ppSurf = dev->textures[stage];
+    if (dev->textures[stage]) dev->textures[stage]->lpVtbl->AddRef(dev->textures[stage]);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_texture(HX_ID3DDEVICE7 *pThis, uint32_t stage, HX_DDS7 *pSurf) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (stage >= HX_D3D7_MAX_STAGES) return HX_D3D_OK;
+    if (dev->textures[stage] != pSurf) {
+        if (dev->textures[stage]) dev->textures[stage]->lpVtbl->Release(dev->textures[stage]);
+        dev->textures[stage] = pSurf;
+        if (pSurf) pSurf->lpVtbl->AddRef(pSurf);
+        dev->tex_dirty = 1u;
+        dev->stats.tex_binds++;
+    }
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_tss(HX_ID3DDEVICE7 *pThis, uint32_t stage, uint32_t type, uint32_t *pVal) {
+    if (!pVal || stage >= HX_D3D7_MAX_STAGES || type >= HX_D3DTSS_MAX) return HX_E_INVALIDARG;
+    *pVal = ((HX_D3D7_DEVICE *)pThis)->tss[stage][type];
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_tss(HX_ID3DDEVICE7 *pThis, uint32_t stage, uint32_t type, uint32_t val) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (stage < HX_D3D7_MAX_STAGES && type < HX_D3DTSS_MAX) {
+        if (type == HX_D3DTSS_ADDRESS) {
+            dev->tss[stage][HX_D3DTSS_ADDRESSU] = val;
+            dev->tss[stage][HX_D3DTSS_ADDRESSV] = val;
+        } else {
+            dev->tss[stage][type] = val;
+        }
+    }
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_validate(HX_ID3DDEVICE7 *pThis, uint32_t *pPasses) {
+    (void)pThis;
+    if (pPasses) *pPasses = 1u;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_apply_sb(HX_ID3DDEVICE7 *pThis, uint32_t h) { (void)pThis; (void)h; return HX_E_NOTIMPL; }
+static uint32_t HX_STDCALL dev7_capture_sb(HX_ID3DDEVICE7 *pThis, uint32_t h) { (void)pThis; (void)h; return HX_E_NOTIMPL; }
+static uint32_t HX_STDCALL dev7_delete_sb(HX_ID3DDEVICE7 *pThis, uint32_t h) { (void)pThis; (void)h; return HX_E_NOTIMPL; }
+static uint32_t HX_STDCALL dev7_create_sb(HX_ID3DDEVICE7 *pThis, uint32_t t, uint32_t *p) { (void)pThis; (void)t; (void)p; return HX_E_NOTIMPL; }
+
+static uint32_t HX_STDCALL dev7_load(HX_ID3DDEVICE7 *pThis, HX_DDS7 *pDst, HX_D3DPOINT *pDstPt,
+                                     HX_DDS7 *pSrc, HX_D3DW32RECT *pSrcRect, uint32_t flags) {
+    (void)pThis; (void)flags;
+    if (!pDst || !pSrc) return HX_E_INVALIDARG;
+    HX_DDSURFACEDESC2 sd, dd;
+    hx_d3d_memset(&sd, 0u, sizeof(sd)); sd.dwSize = sizeof(sd);
+    hx_d3d_memset(&dd, 0u, sizeof(dd)); dd.dwSize = sizeof(dd);
+    if (pSrc->lpVtbl->Lock(pSrc, pSrcRect, &sd, HX_DDLOCK_WAIT, HX_NULL) != HX_DD_OK) return HX_E_FAIL;
+    if (pDst->lpVtbl->Lock(pDst, HX_NULL, &dd, HX_DDLOCK_WAIT, HX_NULL) != HX_DD_OK) {
+        pSrc->lpVtbl->Unlock(pSrc, HX_NULL);
+        return HX_E_FAIL;
+    }
+    uint32_t dx = pDstPt ? (uint32_t)pDstPt->x : 0u;
+    uint32_t dy = pDstPt ? (uint32_t)pDstPt->y : 0u;
+    uint32_t w  = (sd.dwWidth < dd.dwWidth - dx) ? sd.dwWidth : (dd.dwWidth - dx);
+    uint32_t h  = (sd.dwHeight < dd.dwHeight - dy) ? sd.dwHeight : (dd.dwHeight - dy);
+    uint32_t bpp = sd.ddpfPixelFormat.dwRGBBitCount >> 3;
+    if (bpp > 0u && sd.ddpfPixelFormat.dwRGBBitCount == dd.ddpfPixelFormat.dwRGBBitCount) {
+        for (uint32_t y = 0u; y < h; y++) {
+            hx_d3d_memcpy((uint8_t *)dd.lpSurface + (dy + y) * dd.lPitch + dx * bpp,
+                          (const uint8_t *)sd.lpSurface + y * sd.lPitch,
+                          w * bpp);
+        }
+    }
+    pDst->lpVtbl->Unlock(pDst, HX_NULL);
+    pSrc->lpVtbl->Unlock(pSrc, HX_NULL);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_light_enable(HX_ID3DDEVICE7 *pThis, uint32_t idx, int32_t enable) {
+    if (idx >= HX_D3D7_MAX_LIGHTS) return HX_E_INVALIDARG;
+    ((HX_D3D7_DEVICE *)pThis)->light_enabled[idx] = enable ? 1u : 0u;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_get_light_enable(HX_ID3DDEVICE7 *pThis, uint32_t idx, int32_t *pEnable) {
+    if (!pEnable || idx >= HX_D3D7_MAX_LIGHTS) return HX_E_INVALIDARG;
+    *pEnable = (int32_t)((HX_D3D7_DEVICE *)pThis)->light_enabled[idx];
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL dev7_set_clip_plane(HX_ID3DDEVICE7 *pThis, uint32_t i, float *p) { (void)pThis; (void)i; (void)p; return HX_D3D_OK; }
+static uint32_t HX_STDCALL dev7_get_clip_plane(HX_ID3DDEVICE7 *pThis, uint32_t i, float *p) { (void)pThis; (void)i; (void)p; return HX_D3D_OK; }
+
+static uint32_t HX_STDCALL dev7_get_info(HX_ID3DDEVICE7 *pThis, uint32_t infoId, void *pInfo, uint32_t infoSize) {
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
+    if (infoId == HX_D3D7_DEVINFOID_STATS && pInfo && infoSize == sizeof(HX_D3D7_STATS)) {
+        dev->stats.backend_id      = dev->backend->backend_id;
+        dev->stats.sse1_tnl_active = dev->use_sse1;
+        dev->stats.vb_count        = dev->d3d7 ? dev->d3d7->vb_created : 0u;
+        hx_d3d_memcpy(pInfo, &dev->stats, sizeof(HX_D3D7_STATS));
+        return HX_D3D_OK;
+    }
+    return HX_S_FALSE;
+}
+
+static const HX_ID3DDEVICE7_VTBL g_dev7_vtbl = {
+    dev7_qi, dev7_addref, dev7_release,
+    dev7_get_caps, dev7_enum_tex_fmts,
+    dev7_begin_scene, dev7_end_scene, dev7_get_d3d,
+    dev7_set_rt, dev7_get_rt, dev7_clear,
+    dev7_set_transform, dev7_get_transform,
+    dev7_set_viewport, dev7_mul_transform, dev7_get_viewport,
+    dev7_set_material, dev7_get_material,
+    dev7_set_light, dev7_get_light,
+    dev7_set_rs, dev7_get_rs,
+    dev7_begin_sb, dev7_end_sb, dev7_preload,
+    dev7_draw_prim, dev7_draw_indexed_prim,
+    dev7_set_clip_status, dev7_get_clip_status,
+    dev7_draw_prim_strided, dev7_draw_indexed_strided,
+    dev7_draw_prim_vb, dev7_draw_indexed_vb,
+    dev7_compute_sphere_vis,
+    dev7_get_texture, dev7_set_texture,
+    dev7_get_tss, dev7_set_tss,
+    dev7_validate,
+    dev7_apply_sb, dev7_capture_sb, dev7_delete_sb, dev7_create_sb,
+    dev7_load,
+    dev7_light_enable, dev7_get_light_enable,
+    dev7_set_clip_plane, dev7_get_clip_plane,
+    dev7_get_info
+};
+
+/* ============================================================================
+ * IDirect3D7 Implementation (8 slots)
+ * ============================================================================ */
+static uint32_t HX_STDCALL d3d7_qi(HX_ID3D7 *pThis, const hx_guid_t *riid, void **ppv) {
+    if (!ppv || !riid) return HX_E_INVALIDARG;
+    if (hx_d3d_guid_eq(riid, &HX_IID_IUnknown) ||
+        hx_d3d_guid_eq(riid, &HX_IID_IDirect3D7)) {
+        *ppv = pThis;
+        pThis->lpVtbl->AddRef(pThis);
+        return HX_S_OK;
+    }
+    *ppv = HX_NULL;
+    return HX_E_NOINTERFACE;
+}
+
+static uint32_t HX_STDCALL d3d7_addref(HX_ID3D7 *pThis) {
+    return ++((HX_D3D7_OBJ *)pThis)->ref_count;
+}
+
+static uint32_t HX_STDCALL d3d7_release(HX_ID3D7 *pThis) {
+    HX_D3D7_OBJ *obj = (HX_D3D7_OBJ *)pThis;
+    uint32_t rc = --obj->ref_count;
+    if (rc == 0u) {
+        VirtualFree(obj, 0u, HX_MEM_RELEASE);
+    }
+    return rc;
+}
+
+static uint32_t HX_STDCALL d3d7_enum_devices(HX_ID3D7 *pThis, HX_D3DENUMDEVICESCALLBACK7 cb, void *ctx) {
+    (void)pThis;
+    if (!cb) return HX_E_INVALIDARG;
+    HX_D3DDEVICEDESC7 desc;
+    fill_sw_devdesc7(&desc);
+    (void)cb("HX-DOS-X Direct3D7 RGB (Katmai SSE1)", "RGB Emulation", &desc, ctx);
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL d3d7_create_device(HX_ID3D7 *pThis, const hx_guid_t *rclsid,
+                                              HX_DDS7 *pSurf, HX_ID3DDEVICE7 **ppDev) {
+    HX_D3D7_OBJ *obj = (HX_D3D7_OBJ *)pThis;
+    if (!rclsid || !pSurf || !ppDev) return HX_E_INVALIDARG;
+    *ppDev = HX_NULL;
+
+    /* Phase 4A provides SW-RGB (Katmai SSE1). Phases 4B/4C add Voodoo2 HAL & NV11 TnLHal. */
+    if (!hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRGBDevice) &&
+        !hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRefDevice)) {
+        return HX_D3DERR_INVALID_DEVICE;
+    }
+
+    HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)VirtualAlloc(
+        HX_NULL, sizeof(HX_D3D7_DEVICE), HX_MEM_COMMIT | HX_MEM_RESERVE, HX_PAGE_READWRITE);
+    if (!dev) return HX_E_OUTOFMEMORY;
+
+    hx_d3d_memset(dev, 0u, sizeof(*dev));
+    dev->cvert_cap = HX_D3D7_BATCH_VERTS;
+    dev->cvert_buf = (HX_D3D7_CVERT *)VirtualAlloc(
+        HX_NULL, dev->cvert_cap * sizeof(HX_D3D7_CVERT), HX_MEM_COMMIT | HX_MEM_RESERVE, HX_PAGE_READWRITE);
+    if (!dev->cvert_buf) {
+        VirtualFree(dev, 0u, HX_MEM_RELEASE);
+        return HX_E_OUTOFMEMORY;
+    }
+
+    dev->lpVtbl    = &g_dev7_vtbl;
+    dev->ref_count = 1u;
+    dev->d3d7      = obj;
+    dev->dev_guid  = *rclsid;
+    dev->backend   = &g_hx_d3d7_sw_backend;
+    dev->use_sse1  = hx_d3d7_detect_sse1();
+
+    attach_render_target(dev, pSurf);
+    init_default_state(dev);
+
+    *ppDev = (HX_ID3DDEVICE7 *)dev;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL d3d7_create_vb(HX_ID3D7 *pThis, HX_D3DVERTEXBUFFERDESC *pDesc,
+                                          HX_ID3DVB7 **ppVB, uint32_t dwFlags) {
+    (void)dwFlags;
+    HX_D3D7_OBJ *obj = (HX_D3D7_OBJ *)pThis;
+    if (!pDesc || !ppVB || pDesc->dwNumVertices == 0u) return HX_E_INVALIDARG;
+    *ppVB = HX_NULL;
+
+    uint32_t stride = hx_d3d_fvf_stride(pDesc->dwFVF);
+    if (stride == 0u) return HX_D3DERR_INVALIDVERTEXFORMAT;
+    uint32_t byte_size = stride * pDesc->dwNumVertices;
+
+    HX_D3D7_VB *vb = (HX_D3D7_VB *)VirtualAlloc(
+        HX_NULL, sizeof(HX_D3D7_VB), HX_MEM_COMMIT | HX_MEM_RESERVE, HX_PAGE_READWRITE);
+    if (!vb) return HX_E_OUTOFMEMORY;
+    hx_d3d_memset(vb, 0u, sizeof(*vb));
+
+    vb->data = (uint8_t *)VirtualAlloc(
+        HX_NULL, byte_size, HX_MEM_COMMIT | HX_MEM_RESERVE, HX_PAGE_READWRITE);
+    if (!vb->data) {
+        VirtualFree(vb, 0u, HX_MEM_RELEASE);
+        return HX_E_OUTOFMEMORY;
+    }
+
+    vb->lpVtbl    = &g_vb7_vtbl;
+    vb->ref_count = 1u;
+    vb->d3d7      = obj;
+    vb->desc      = *pDesc;
+    vb->stride    = stride;
+    vb->byte_size = byte_size;
+    obj->vb_created++;
+
+    *ppVB = (HX_ID3DVB7 *)vb;
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL d3d7_enum_zbuf_fmts(HX_ID3D7 *pThis, const hx_guid_t *dev_iid,
+                                               HX_D3DENUMPIXELFORMATSCALLBACK cb, void *ctx) {
+    (void)pThis; (void)dev_iid;
+    if (!cb) return HX_E_INVALIDARG;
+    static const HX_DDPIXELFORMAT zfmts[2] = {
+        { 32u, HX_DDPF_ZBUFFER, 0u, 16u, 0u, 0x0000FFFFu, 0u, 0u },                 /* Z16 */
+        { 32u, HX_DDPF_ZBUFFER | HX_DDPF_STENCILBUFFER, 0u, 32u, 8u, 0x00FFFFFFu, 0xFF000000u, 0u } /* Z24S8 */
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        HX_DDPIXELFORMAT zf = zfmts[i];
+        if (cb(&zf, ctx) == HX_D3DENUMRET_CANCEL) break;
+    }
+    return HX_D3D_OK;
+}
+
+static uint32_t HX_STDCALL d3d7_evict_managed(HX_ID3D7 *pThis) {
+    (void)pThis;
+    return HX_D3D_OK;
+}
+
+static const HX_ID3D7_VTBL g_d3d7_vtbl = {
+    d3d7_qi, d3d7_addref, d3d7_release,
+    d3d7_enum_devices, d3d7_create_device, d3d7_create_vb,
+    d3d7_enum_zbuf_fmts, d3d7_evict_managed
+};
+
+/* ============================================================================
+ * DLL Export & Entry Point
+ * ============================================================================ */
+static HX_DD7_D3D_BRIDGE g_bridge_copy;
+
+uint32_t HX_STDCALL HxD3D7Create(void *pDD7, const HX_DD7_D3D_BRIDGE *pBridge, void **ppD3D7) {
+    if (!ppD3D7) return HX_E_INVALIDARG;
+    *ppD3D7 = HX_NULL;
+    if (pBridge && pBridge->size >= sizeof(HX_DD7_D3D_BRIDGE)) {
+        g_bridge_copy = *pBridge;
+    }
+
+    HX_D3D7_OBJ *obj = (HX_D3D7_OBJ *)VirtualAlloc(
+        HX_NULL, sizeof(HX_D3D7_OBJ), HX_MEM_COMMIT | HX_MEM_RESERVE, HX_PAGE_READWRITE);
+    if (!obj) return HX_E_OUTOFMEMORY;
+
+    hx_d3d_memset(obj, 0u, sizeof(*obj));
+    obj->lpVtbl    = &g_d3d7_vtbl;
+    obj->ref_count = 1u;
+    obj->dd7       = pDD7;
+    obj->use_sse1  = hx_d3d7_detect_sse1();
+
+    *ppD3D7 = obj;
+    return HX_D3D_OK;
+}
+
+int32_t HX_STDCALL DllMain(void *hInst, uint32_t reason, void *reserved) {
+    (void)hInst; (void)reason; (void)reserved;
+    return 1;
+}

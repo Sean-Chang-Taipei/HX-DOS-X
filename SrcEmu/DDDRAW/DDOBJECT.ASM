@@ -97,6 +97,14 @@ g_bMouse		db 0			;1 -> mouse installed
 g_bMouseInit	db 0			;1 -> VesaMouseInit returned 1
 g_bConMouEnabled db 0
 
+ifdef ?HX_DDRAW_ACCEL
+	public g_pfnD3DFlipHook
+g_hD3Dim700		dd 0
+g_pfnHxD3D7Create dd 0
+g_pfnD3DFlipHook dd 0
+g_d3dBridge		dd 8, offset SetD3DFlipHook
+endif
+
 	.CONST
 
 IID_IDirectDraw		GUID <06c14db80H, 0a733H, 011ceH, <0a5H, 021H, 000H, 020H, 0afH, 00bH, 0e5H, 060H>>
@@ -106,6 +114,9 @@ IID_IDirectDraw4	GUID <09c59509ah, 039bdh, 011d1h, <08ch,  4ah,  00h, 0c0h,  4fh
 endif
 if ?DD7
 IID_IDirectDraw7	GUID <015e65ec0h, 03b9ch,  11d2h, <0b9h,  2fh,  00h,  60h,  97h,  97h, 0eah,  5bh>>
+ifdef ?HX_DDRAW_ACCEL
+IID_IDirect3D7		GUID <0f5049e77h, 04861h, 011d2h, <0a4h, 007h, 000h, 0a0h, 0c9h, 006h, 029h, 0a8h>>
+endif
 endif
 
 ddvf    label IDirectDrawVtbl
@@ -432,6 +443,13 @@ DirectDrawCreateEx endp
 
 endif
 
+SetD3DFlipHook proc stdcall pfn:dword
+	mov eax, pfn
+	mov g_pfnD3DFlipHook, eax
+	ret
+	align 4
+SetD3DFlipHook endp
+
 	@MakeStub QueryInterface, 2, DDOBJ.vft2, 1
 
 QueryInterface proc uses esi edi pThis:ptr DDOBJ,pIID:dword,pObj:dword
@@ -460,6 +478,32 @@ if ?DD7
 	mov ecx,4
 	repz cmpsd
 	jz found2
+ifdef ?HX_DDRAW_ACCEL
+	mov edi,offset IID_IDirect3D7
+	mov esi,pIID
+	mov ecx,4
+	repz cmpsd
+	.if (ZERO?)
+		.if (!g_pfnHxD3D7Create)
+			push edx
+			invoke LoadLibrary, CStr("D3DIM700.DLL")
+			mov g_hD3Dim700, eax
+			.if (eax)
+				invoke GetProcAddress, eax, CStr("HxD3D7Create")
+				mov g_pfnHxD3D7Create, eax
+			.endif
+			pop edx
+		.endif
+		.if (g_pfnHxD3D7Create)
+			push pObj
+			push offset g_d3dBridge
+			lea eax, [edx + DDOBJ.vft2]
+			push eax
+			call g_pfnHxD3D7Create
+			jmp exit
+		.endif
+	.endif
+endif
 endif
 	mov ecx,pObj
 	mov dword ptr [ecx],0

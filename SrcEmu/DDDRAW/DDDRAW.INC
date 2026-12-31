@@ -70,4 +70,5 @@ hx_ddraw_is_supported_fourcc proto stdcall :dword
 hx_nv11_overlay_update       proto stdcall :ptr
 hx_nv11_overlay_set_pos      proto stdcall :ptr
 hx_nv11_overlay_hide         proto stdcall
+externdef g_pfnD3DFlipHook   :dword
 endif
