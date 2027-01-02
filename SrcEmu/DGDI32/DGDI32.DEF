@@ -212,6 +212,7 @@ EXPORTS
  UnrealizeObject
  UpdateColors
  _SetDCBitPtr
+ _SetDCSurfaceEx
  _GetDCColorMap
  pfnRealizePalette DATA
  pfnSelectPalette  DATA

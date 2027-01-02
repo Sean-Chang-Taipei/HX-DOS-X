@@ -43,6 +43,9 @@ LPFNSETDCORGEX typedef ptr protoSetDCOrgEx
 protoSetDCBitPtr typedef proto :DWORD, :DWORD
 LPFNSETDCBITPTR typedef ptr protoSetDCBitPtr
 
+protoSetDCSurfaceEx typedef proto :DWORD, :DWORD, :DWORD, :DWORD, :DWORD, :DWORD
+LPFNSETDCSURFACEEX typedef ptr protoSetDCSurfaceEx
+
 @vmementer macro
 		endm
 		
@@ -166,6 +169,7 @@ endif
 g_hGDI			dd 0
 g_lpfnSetDCOrgEx			LPFNSETDCORGEX 0
 g_lpfnSetDCBitPtr			LPFNSETDCBITPTR 0
+g_lpfnSetDCSurfaceEx		LPFNSETDCSURFACEEX 0
 
 externdef g_bMouse:BYTE
 externdef g_dwCpuFeature:dword
@@ -469,11 +473,15 @@ if ?STOREHDC
 			xor ecx, ecx
 			xchg ecx, [ebx].DDSF.hdc
 			.if (ecx)
-				push ecx
-				invoke GetHwnd, [ebx].DDSF.lpDD
-				pop ecx
-				.if (eax)
-					invoke g_lpfnReleaseDC, eax, ecx
+				.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
+					push ecx
+					invoke GetHwnd, [ebx].DDSF.lpDD
+					pop ecx
+					.if (eax)
+						invoke g_lpfnReleaseDC, eax, ecx
+					.else
+						invoke DeleteDC, ecx
+					.endif
 				.else
 					invoke DeleteDC, ecx
 				.endif
@@ -1575,43 +1583,43 @@ local	hdc:dword
 local	ddpcaps:dword
 
 		mov ebx, pThis
+ifdef ?HX_DDRAW_ACCEL
+		.if ([ebx].DDSF.ddpfPixelFormat.dwFlags & DDPF_FOURCC)
+			mov ecx, pHDC
+			mov dword ptr [ecx], 0
+			mov eax, DDERR_CANTCREATEDC
+			jmp exit_getdc
+		.endif
+endif
 if ?STOREHDC
 		mov eax, [ebx].DDSF.hdc
 		and eax, eax
 		jnz gothdc
 endif
-		invoke GetHwnd, [ebx].DDSF.lpDD
-		.if (eax)
-			invoke g_lpfnGetDC, eax
+		.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
+			invoke GetHwnd, [ebx].DDSF.lpDD
+			.if (eax)
+				invoke g_lpfnGetDC, eax
+			.else
+				invoke CreateDCA, CStr("DISPLAY"), NULL, NULL, NULL
+			.endif
 		.else
 			invoke CreateDCA, CStr("DISPLAY"), NULL, NULL, NULL
 		.endif
 if ?STOREHDC
 		mov [ebx].DDSF.hdc, eax
 endif
-;--- is surface in video memory?
-		.if (eax && g_lpfnSetDCBitPtr && ([ebx].DDSF.dwFlags & FDDSF_ALLOCATED))
-			push eax
-			invoke g_lpfnSetDCBitPtr, eax, [ebx].DDSF.lpSurface
-			pop eax
-		.endif
 gothdc:
 		mov ecx, pHDC
 		mov [ecx], eax
 		.if (eax)
-;			.if (g_lpfnSetDCOrgEx && (!([ebx].DDSF.dwFlags & FDDSF_ALLOCATED)))
-			.if (g_lpfnSetDCBitPtr && (!([ebx].DDSF.dwFlags & FDDSF_ALLOCATED)))
-				mov ecx, eax
-if 0
-				mov eax, [ebx].DDSF.lpSurface
-				sub eax, [ebx].DDSF.lpVidStart
-				cdq
-				div [ebx].DDSF.lPitch
-				invoke g_lpfnSetDCOrgEx, ecx, 0, eax
-else
-				invoke g_lpfnSetDCBitPtr, ecx, [ebx].DDSF.lpSurface
-endif
+			push eax
+			.if (g_lpfnSetDCSurfaceEx)
+				invoke g_lpfnSetDCSurfaceEx, eax, [ebx].DDSF.lpSurface, [ebx].DDSF.dwWidth, [ebx].DDSF.dwHeight, [ebx].DDSF.lPitch, [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount
+			.elseif (g_lpfnSetDCBitPtr)
+				invoke g_lpfnSetDCBitPtr, eax, [ebx].DDSF.lpSurface
 			.endif
+			pop eax
 
 ;--- if the surface is "real" and mode is exclusive
 ;--- set system palette usage to 254/256
@@ -1635,6 +1643,7 @@ endif
 error:
 			mov eax, E_FAIL
 		.endif
+exit_getdc:
 		@strace	<"DirectDrawSurface::GetDC(", pThis, ")=", eax>
 		ret
 		align 4
@@ -1898,9 +1907,13 @@ if ?STOREHDC
 			mov eax, E_FAIL
 		.endif
 else
-		invoke GetHwnd, [ebx].DDSF.lpDD
-		.if (eax)
-			invoke g_lpfnReleaseDC, eax, hdc
+		.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE)
+			invoke GetHwnd, [ebx].DDSF.lpDD
+			.if (eax)
+				invoke g_lpfnReleaseDC, eax, hdc
+			.else
+				invoke DeleteDC, hdc
+			.endif
 		.else
 			invoke DeleteDC, hdc
 		.endif
@@ -2424,6 +2437,7 @@ if ?FLAT
 gdiprocs label dword
 	dd offset g_lpfnSetDCOrgEx, CStr("SetDCOrgEx")
 	dd offset g_lpfnSetDCBitPtr, CStr("_SetDCBitPtr")
+	dd offset g_lpfnSetDCSurfaceEx, CStr("_SetDCSurfaceEx")
 	dd 0
 endif
 
@@ -2665,8 +2679,8 @@ endif
 				.if (eax == 32315659h || eax == 30323449h) ; 'YV12' / 'I420'
 					.if (![ebx].DDSF.lPitch)
 						mov eax, [ebx].DDSF.dwWidth
-						add eax, 1
-						and eax, not 1
+						add eax, 15
+						and eax, not 15
 						mov [ebx].DDSF.lPitch, eax
 					.endif
 					mov [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount, 12
@@ -2704,8 +2718,15 @@ ifdef ?HX_DDRAW_ACCEL
 				mov [ebx].DDSF.dwMipMapCount, eax
 			.endif
 		.endif
-		.if ((edx & DDSCAPS_OVERLAY) && !(edx & DDSCAPS_SYSTEMMEMORY))
-			or edx, DDSCAPS_VIDEOMEMORY
+		.if (edx & DDSCAPS_OVERLAY)
+			mov eax, [ebx].DDSF.ddpfPixelFormat.dwFourCC
+			.if (bFourCC && (eax == 32315659h || eax == 30323449h))
+				; Keep planar YV12/I420 overlays in cached SDRAM to avoid slow AGP WC readbacks
+				and edx, not (DDSCAPS_VIDEOMEMORY or DDSCAPS_LOCALVIDMEM)
+				or edx, DDSCAPS_SYSTEMMEMORY
+			.elseif (!(edx & DDSCAPS_SYSTEMMEMORY))
+				or edx, DDSCAPS_VIDEOMEMORY
+			.endif
 		.endif
 endif
 		mov [ebx].DDSF.ddsCaps.dwCaps, edx
@@ -2916,8 +2937,11 @@ endif
 ;--- unless it is explicitely requested to be in SYSTEM_MEMORY
 ;--- dont know if this may make sense here
 				.if ([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_FLIP)
-					.if (!([ecx].DDSURFACEDESC.ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY))
+					.if (!([ebx].DDSF.ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY) && !([ecx].DDSURFACEDESC.ddsCaps.dwCaps & DDSCAPS_SYSTEMMEMORY))
 						or [ecx].DDSURFACEDESC.ddsCaps.dwCaps, DDSCAPS_VIDEOMEMORY or DDSCAPS_LOCALVIDMEM
+					.else
+						and [ecx].DDSURFACEDESC.ddsCaps.dwCaps, not (DDSCAPS_VIDEOMEMORY or DDSCAPS_LOCALVIDMEM)
+						or [ecx].DDSURFACEDESC.ddsCaps.dwCaps, DDSCAPS_SYSTEMMEMORY
 					.endif
 				.endif
 				mov [ecx].DDSURFACEDESC.dwFlags, DDSD_CAPS or DDSD_WIDTH or DDSD_HEIGHT

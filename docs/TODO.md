@@ -1,12 +1,37 @@
 # HX-DOS-X Post-Milestone To-Do List
 
-Consolidated backlog of enhancements, compatibility fixes, and SDK features **deferred until all core Milestones (0–4) are complete**.
+Consolidated backlog of enhancements, compatibility fixes, and SDK features prioritized after completing core Milestones (0–4).
 
 > Target platform invariant: Intel Pentium III 500MHz Katmai (**MMX + SSE1 only, ZERO SSE2**), 384MB SDRAM, GeForce2 MX 64MB AGP (`NV11`), 3dfx Voodoo2 12MB (`SST-2`), Gravis Ultrasound MAX (GF1 / CS4231).
+> Default MIDI SoundFont: **GeneralUser GS v1.471** (Permissive License v2.0; user-supplied/baked externally via `bake_sf2_pat.cpp`, never commit `.SF2`/`.PAT` assets).
 
 ---
 
-## 1. Direct3D 7 (`D3DIM700.DLL`)
+## 1. DirectDraw & Media (`DDDRAW.DLL` / `DGDI32.DLL` / `HXMPEG.EXE`)
+
+- [x] **Planar `YV12`/`I420` Overlay Cached-RAM Optimization & MPEG-1 Player** *(Complete — Verified in QEMU 61/61 & Real-HW Pentium III 500MHz + NV11)*:
+  - Routed planar `YV12`/`I420` overlays (and backbuffers) to **cached SDRAM** (`DDSCAPS_SYSTEMMEMORY`, 16-byte aligned `lPitch`) in [`SrcEmu/DDDRAW/SURFACE.ASM`](../SrcEmu/DDDRAW/SURFACE.ASM), keeping packed `YUY2`/`UYVY` overlays in NV11 VRAM for zero-copy `PVIDEO` scanout.
+  - Upgraded `pack_420_row_mmx` in [`SrcEmu/DDDRAW/hx_nv11_overlay.c`](../SrcEmu/DDDRAW/hx_nv11_overlay.c) to 16px-unrolled Katmai MMX/SSE1 (`prefetchnta` + `movntq`, single `sfence; emms` per frame).
+  - Built freestanding MIT `pl_mpeg` **MPEG-1 Video + MP2 Audio player** [`tools/hx_players/hxmpeg.c`](../tools/hx_players/hxmpeg.c) (`HXMPEG.EXE`, zero CRT/`libgcc`/`libm`, zero SSE2) with MMX `memcpy`, monitor mode-switch settle delay (`--settle 1500`), NV11 tear-free `DDFLIP_NOVSYNC`, unambiguous 64-bit audio-master-clock A/V sync (`Sleep(0u)` yields, EOF silence fill), and `--bgm <file.mid>`.
+  - Real-HW verified: `M3D_LOG.TXT` (`AVG_FLIP_US=16663`, `AVG_FILL_US=299 us`, `M3D_PLANAR_SYSMEM=PASS`, `M3D_HW_OVL_PROOF=PASS`); `OCEAN.MPG` `960×400 @ 23.976 fps + 48 kHz MP2` (`OVL_HW=1`, `SSE1_PACK=1`, `FRAMES=1116`, `DROPPED=1`, `AUD_FRAMES=1943`, `UNDERRUNS=0`, `AVG_DEC_US=16475`, `AVG_FLIP_US=12695`, **`FPS=23.9`**).
+- [x] **Win95 Fullscreen DirectDraw `GetDC`/`ReleaseDC` Interop Audit** *(Complete — Verified in QEMU 61/61 & Real-HW PASS)*:
+  - Added `_SetDCSurfaceEx` export in [`SrcEmu/DGDI32/MAPPING.ASM`](../SrcEmu/DGDI32/MAPPING.ASM) & [`SrcEmu/DGDI32/DGDI32.DEF`](../SrcEmu/DGDI32/DGDI32.DEF) so `DDDRAW.DLL` synchronizes `dwWidth`, `dwHeight`, `lPitch`, `dwBpp`, and `rcClipping` on every `GetDC()`.
+  - Fixed [`SrcEmu/DDDRAW/SURFACE.ASM`](../SrcEmu/DDDRAW/SURFACE.ASM) to allocate a dedicated cloned DC (`CreateDCA("DISPLAY", ...)` / `DeleteDC`) for non-primary surfaces and reject `DDPF_FOURCC` surfaces with `DDERR_CANTCREATEDC`.
+  - Real-HW verified: `M3D_GETDC_GDI=PASS` (`PRIM16`/`OFF16`/`OFF32` 768 hits, 0 leaks).
+- [ ] **Optional MPEG-1 Decode Acceleration (Open Items)**:
+  - Katmai MMX/SSE1 8×8 IDCT & half-pixel Motion Compensation (MC) optimization for `pl_mpeg` (universal Pentium III speedup).
+  - NVIDIA GeForce2 MX (`NV11`) HDVP hardware Motion Compensation (`NV11_MPEG` FIFO class) exploration.
+
+---
+
+## 2. Open-Source TrueType Font → Unicode Glyph Pipeline
+
+- [ ] **Open-Source TrueType Font → Unicode Glyph Pipeline**:
+  - Build Unicode lookup table & bitmap/glyph atlas conversion workflow from open-source TTF fonts for multilingual/CJK in-game text rendering.
+
+---
+
+## 3. Direct3D 7 (`D3DIM700.DLL`)
 
 - [ ] **Hardware 8-bit Stencil Buffer (`Z24S8`)**:
   - Enable single-sided DX7 Stencil ops (`STENCILFUNC`, `STENCILREF`, `STENCILMASK`, `STENCILWRITEMASK`, `STENCILFAIL`/`STENCILZFAIL`/`STENCILPASS`) on **GeForce2 MX (`NV11` Celsius)** in **32bpp + `Z24S8`** mode (`NV11` requires 32-bit color to pair with `Z24S8`; 16bpp only supports `Z16`).
@@ -28,17 +53,14 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features **de
 
 ---
 
-## 2. DirectDraw & Media (`DDDRAW.DLL`)
+## 4. USB HID Input & `DINPUT.DLL`
 
-- [ ] **Planar `YV12`/`I420` Overlay Cached-RAM Optimization & MPEG Player**:
-  - Keep planar `YV12`/`I420` overlay surfaces in cached system RAM (keeping `YUY2`/`UYVY` in VRAM for zero-copy `PVIDEO`) so `movntq` packs at `< 1 ms/frame` and locks 60 FPS.
-  - Build standalone **MPEG-1 / MPEG-2 Player** combining `PVIDEO` hardware YUV scaling and GUS PCM audio.
-- [ ] **Win95 Fullscreen DirectDraw Compatibility Audit**:
-  - Verify surface `GetDC` / `ReleaseDC` interop with `DGDI32.DLL` (required by samples like `ddex1` / `ddex2` and legacy Win95 titles).
+- [ ] **USB HID Input & `DINPUT.DLL` Enhancements**:
+  - Explore USB keyboard/mouse/gamepad driver integration to complement legacy PS/2 input and `DINPUT.DLL` (`keybdimm`, `keybdbuf`, `mouseexc`, `mousenon`).
 
 ---
 
-## 3. Audio & Music SDK (`SB16.DLL` / `WINMM.DLL` / `DSOUND.DLL`)
+## 5. Audio & Music SDK (`SB16.DLL` / `WINMM.DLL` / `DSOUND.DLL`)
 
 - [x] **WinMM Independent Master Volume APIs** *(Complete — Verified in QEMU 54/54 & Real-HW VOLTEST.EXE PASS)*:
   - Implemented `midiOutSetVolume` / `midiOutGetVolume` (advertising `MIDICAPS_VOLUME` in `SrcEmu/WINMM/MIDIOUT.ASM`, wired via `SB16.DLL` `SndSetMidiVolume`/`SndGetMidiVolume` to `hx_gus_midi_set_winmm_vol()` / `hx_gus_midi_get_winmm_vol()` in [`Src/SB16/hx_gus_midi.c`](../Src/SB16/hx_gus_midi.c), persisting across `midiOutReset()`).
@@ -49,23 +71,14 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features **de
   - Added `HX_GM_CFG` environment override in [`Src/SB16/hx_gus_pat.c`](../Src/SB16/hx_gus_pat.c) (taking priority over `ULTRADIR`, while retaining `ULTRADIR` and `HX_MT32_CFG` fallback).
   - Added GF1 per-patch release envelopes (`GEN_RELEASE_VOL_ENV`) and `CC 91` hardware stereo bloom ghost voices in [`Src/SB16/hx_gus_midi.c`](../Src/SB16/hx_gus_midi.c).
   - Built zero-dependency C++17 `.SF2` → GUS 8.3 `.PAT` baker [`tools/bake_sf2_pat/bake_sf2_pat.cpp`](../tools/bake_sf2_pat/bake_sf2_pat.cpp) (`README.md` included; emits `G000..G127.PAT`, `D027..D087.PAT`, `GM.CFG`, `--make-test-sf2` self-test, Creative/FluidSynth `0.4×` attenuation scale, and fallback stereo pairing for broken `wSampleLink == 0` headers; `M2B_GM_SF2_PAT=PASS F2=512`).
-  - Real-HW bank choice: **GeneralUser GS v1.471** primary (compact 32 kHz mono samples, matches Gravis balance well) / **SGM-V2.01** candidate; **FluidR3_GM (MIT License)** kept as MIT fallback (avoid GPL **TimGM6mb** as default SDK asset).
+  - Selected **GeneralUser GS v1.471** (Permissive License v2.0) as primary GM bank; **FluidR3_GM (MIT License)** kept as MIT fallback (avoid GPL **TimGM6mb** as default SDK asset).
   - Keep MT-32 / CM-32L strictly for legacy compatibility and testing (never bundle Roland ROMs or derived `.PAT` banks).
 - [ ] **Optional Freestanding Ogg Vorbis Streaming**:
   - Stream compressed digital BGM through `DSOUND.DLL` for new DOS Retro Game SDK titles.
 
 ---
 
-## 4. DOS Retro Game SDK, Text & Input
-
-- [ ] **Open-Source TrueType Font → Unicode Glyph Pipeline**:
-  - Build Unicode lookup table & bitmap/glyph atlas conversion workflow from open-source TTF fonts for multilingual/CJK in-game text rendering.
-- [ ] **USB HID Input & `DINPUT.DLL` Enhancements**:
-  - Explore USB keyboard/mouse/gamepad driver integration to complement legacy PS/2 input and `DINPUT.DLL` (`keybdimm`, `keybdbuf`, `mouseexc`, `mousenon`).
-
----
-
-## 5. Explicitly Out of Scope
+## 6. Explicitly Out of Scope
 
 - Physical Redbook CD-DA audio (CD-ROM analog audio driver).
 - `d3drm.dll` (Direct3D Retained Mode), `d3dx` helper DLLs, `dmusic.dll`, `dplayx.dll`.

@@ -85,6 +85,41 @@ _SetDCBitPtr proc public hdc:DWORD, lpSurfaceMem:dword
         align 4
 _SetDCBitPtr endp
 
+;--- extended DirectDraw surface geometry sync for GetDC/ReleaseDC interop
+
+_SetDCSurfaceEx proc public hdc:DWORD, lpSurfaceMem:dword, dwWidth:dword, dwHeight:dword, lPitch:dword, dwBpp:dword
+		mov edx, hdc
+		test edx, edx
+		jz @done
+		mov ecx, lpSurfaceMem
+		mov [edx].DCOBJ.pBMBits, ecx
+		mov [edx].DCOBJ.pOrigin, ecx
+		mov eax, dwWidth
+		.if (eax)
+			mov [edx].DCOBJ.dwWidth, eax
+			mov [edx].DCOBJ.rcClipping.left, 0
+			mov [edx].DCOBJ.rcClipping.right, eax
+		.endif
+		mov eax, dwHeight
+		.if (eax)
+			mov [edx].DCOBJ.dwHeight, eax
+			mov [edx].DCOBJ.rcClipping.top, 0
+			mov [edx].DCOBJ.rcClipping.bottom, eax
+		.endif
+		mov eax, lPitch
+		.if (eax)
+			mov [edx].DCOBJ.lPitch, eax
+		.endif
+		mov eax, dwBpp
+		.if (eax)
+			mov [edx].DCOBJ.dwBpp, eax
+		.endif
+@done:
+		@strace <"_SetDCSurfaceEx(", hdc, ", ", lpSurfaceMem, ", ", dwWidth, ", ", dwHeight, ", ", lPitch, ", ", dwBpp, ")">
+		ret
+		align 4
+_SetDCSurfaceEx endp
+
 GetDCOrgEx proc public uses ebx esi edi hdc:DWORD, lppt:ptr POINT
 		mov ebx, hdc
         mov eax, [ebx].DCOBJ.pBMBits

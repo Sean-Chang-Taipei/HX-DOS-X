@@ -107,52 +107,126 @@ static HX_NO_SSE void pack_420_row_x86(uint8_t *dst,
 }
 
 /*
- * Pure Pentium III Katmai MMX + SSE1 sfence hot loop (ZERO SSE2 instructions).
- * Processes 8 pixels (16 bytes YUY2) per iteration using mm0..mm3.
+ * Pure Pentium III Katmai MMX + SSE1 prefetchnta/movntq hot loop (ZERO SSE2).
+ * Processes 16 pixels (32 bytes = 1 full Katmai WC cache line) per iteration
+ * using mm0..mm7, plus an 8-pixel and scalar tail.
+ * Caller MUST invoke pack_420_finish_mmx() once after all rows finish.
  */
+static HX_TARGET_SSE1 void pack_420_finish_mmx(uint32_t use_nt) {
+    if (use_nt) {
+        __asm__ volatile("sfence\n\temms" ::: "memory");
+    } else {
+        __asm__ volatile("emms" ::: "memory");
+    }
+}
+
 static HX_TARGET_SSE1 void pack_420_row_mmx(uint8_t *dst,
                                             const uint8_t *py,
                                             const uint8_t *pu,
                                             const uint8_t *pv,
                                             uint32_t width,
                                             uint32_t use_nt) {
-    uint32_t blocks = width >> 3;
+    uint32_t done = 0u;
+    uint32_t blocks16 = width >> 4;
+    uint32_t rem8 = (width >> 3) & 1u;
     uint32_t tail_px = width & 7u;
 
-    if (blocks > 0u) {
+    if (blocks16 > 0u) {
         uint8_t *d = dst;
         const uint8_t *y = py;
         const uint8_t *u = pu;
         const uint8_t *v = pv;
-        uint32_t n = blocks;
+        uint32_t n = blocks16;
 
         if (use_nt) {
             __asm__ volatile(
                 "1:\n\t"
+                "prefetchnta 64(%1)\n\t"
                 "movq (%1), %%mm0\n\t"       /* Y0..Y7 */
+                "movq 8(%1), %%mm4\n\t"      /* Y8..Y15 */
                 "movd (%2), %%mm1\n\t"       /* U0..U3 */
                 "movd (%3), %%mm2\n\t"       /* V0..V3 */
-                "punpcklbw %%mm2, %%mm1\n\t" /* U0 V0 U1 V1 U2 V2 U3 V3 */
+                "movd 4(%2), %%mm5\n\t"      /* U4..U7 */
+                "movd 4(%3), %%mm6\n\t"      /* V4..V7 */
+                "punpcklbw %%mm2, %%mm1\n\t" /* U0 V0 .. U3 V3 */
+                "punpcklbw %%mm6, %%mm5\n\t" /* U4 V4 .. U7 V7 */
                 "movq %%mm0, %%mm3\n\t"
-                "punpcklbw %%mm1, %%mm3\n\t" /* Y0 U0 Y1 V0 Y2 U1 Y3 V1 */
-                "punpckhbw %%mm1, %%mm0\n\t" /* Y4 U2 Y5 V2 Y6 U3 Y7 V3 */
+                "movq %%mm4, %%mm7\n\t"
+                "punpcklbw %%mm1, %%mm3\n\t" /* Y0..Y3 interleaved */
+                "punpckhbw %%mm1, %%mm0\n\t" /* Y4..Y7 interleaved */
+                "punpcklbw %%mm5, %%mm7\n\t" /* Y8..Y11 interleaved */
+                "punpckhbw %%mm5, %%mm4\n\t" /* Y12..Y15 interleaved */
                 "movntq %%mm3, (%0)\n\t"
                 "movntq %%mm0, 8(%0)\n\t"
-                "addl $16, %0\n\t"
-                "addl $8, %1\n\t"
-                "addl $4, %2\n\t"
-                "addl $4, %3\n\t"
+                "movntq %%mm7, 16(%0)\n\t"
+                "movntq %%mm4, 24(%0)\n\t"
+                "addl $32, %0\n\t"
+                "addl $16, %1\n\t"
+                "addl $8, %2\n\t"
+                "addl $8, %3\n\t"
                 "decl %4\n\t"
                 "jnz 1b\n\t"
-                "sfence\n\t"
-                "emms"
                 : "+r"(d), "+r"(y), "+r"(u), "+r"(v), "+r"(n)
                 :
-                : "mm0", "mm1", "mm2", "mm3", "cc", "memory"
+                : "mm0", "mm1", "mm2", "mm3", "mm4", "mm5", "mm6", "mm7", "cc", "memory"
             );
         } else {
             __asm__ volatile(
                 "1:\n\t"
+                "movq (%1), %%mm0\n\t"
+                "movq 8(%1), %%mm4\n\t"
+                "movd (%2), %%mm1\n\t"
+                "movd (%3), %%mm2\n\t"
+                "movd 4(%2), %%mm5\n\t"
+                "movd 4(%3), %%mm6\n\t"
+                "punpcklbw %%mm2, %%mm1\n\t"
+                "punpcklbw %%mm6, %%mm5\n\t"
+                "movq %%mm0, %%mm3\n\t"
+                "movq %%mm4, %%mm7\n\t"
+                "punpcklbw %%mm1, %%mm3\n\t"
+                "punpckhbw %%mm1, %%mm0\n\t"
+                "punpcklbw %%mm5, %%mm7\n\t"
+                "punpckhbw %%mm5, %%mm4\n\t"
+                "movq %%mm3, (%0)\n\t"
+                "movq %%mm0, 8(%0)\n\t"
+                "movq %%mm7, 16(%0)\n\t"
+                "movq %%mm4, 24(%0)\n\t"
+                "addl $32, %0\n\t"
+                "addl $16, %1\n\t"
+                "addl $8, %2\n\t"
+                "addl $8, %3\n\t"
+                "decl %4\n\t"
+                "jnz 1b\n\t"
+                : "+r"(d), "+r"(y), "+r"(u), "+r"(v), "+r"(n)
+                :
+                : "mm0", "mm1", "mm2", "mm3", "mm4", "mm5", "mm6", "mm7", "cc", "memory"
+            );
+        }
+        done = blocks16 << 4;
+    }
+
+    if (rem8) {
+        uint8_t *d = dst + done * 2u;
+        const uint8_t *y = py + done;
+        const uint8_t *u = pu + (done >> 1);
+        const uint8_t *v = pv + (done >> 1);
+        if (use_nt) {
+            __asm__ volatile(
+                "movq (%1), %%mm0\n\t"
+                "movd (%2), %%mm1\n\t"
+                "movd (%3), %%mm2\n\t"
+                "punpcklbw %%mm2, %%mm1\n\t"
+                "movq %%mm0, %%mm3\n\t"
+                "punpcklbw %%mm1, %%mm3\n\t"
+                "punpckhbw %%mm1, %%mm0\n\t"
+                "movntq %%mm3, (%0)\n\t"
+                "movntq %%mm0, 8(%0)\n\t"
+                :
+                : "r"(d), "r"(y), "r"(u), "r"(v)
+                : "mm0", "mm1", "mm2", "mm3", "memory"
+            );
+        } else {
+            __asm__ volatile(
                 "movq (%1), %%mm0\n\t"
                 "movd (%2), %%mm1\n\t"
                 "movd (%3), %%mm2\n\t"
@@ -162,22 +236,15 @@ static HX_TARGET_SSE1 void pack_420_row_mmx(uint8_t *dst,
                 "punpckhbw %%mm1, %%mm0\n\t"
                 "movq %%mm3, (%0)\n\t"
                 "movq %%mm0, 8(%0)\n\t"
-                "addl $16, %0\n\t"
-                "addl $8, %1\n\t"
-                "addl $4, %2\n\t"
-                "addl $4, %3\n\t"
-                "decl %4\n\t"
-                "jnz 1b\n\t"
-                "emms"
-                : "+r"(d), "+r"(y), "+r"(u), "+r"(v), "+r"(n)
                 :
-                : "mm0", "mm1", "mm2", "mm3", "cc", "memory"
+                : "r"(d), "r"(y), "r"(u), "r"(v)
+                : "mm0", "mm1", "mm2", "mm3", "memory"
             );
         }
+        done += 8u;
     }
 
     if (tail_px >= 2u) {
-        uint32_t done = blocks << 3;
         pack_420_row_x86(dst + done * 2u, py + done, pu + (done >> 1), pv + (done >> 1), tail_px);
     }
 }
@@ -212,6 +279,9 @@ HX_STDCALL HX_NO_SSE void hx_yuv_pack_420_to_yuy2(uint8_t *dst_yuy2,
         } else {
             pack_420_row_x86(pd, py, pu, pv, width);
         }
+    }
+    if (use_mmx) {
+        pack_420_finish_mmx(1u);
     }
 }
 
