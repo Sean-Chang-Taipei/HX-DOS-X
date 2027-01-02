@@ -783,10 +783,55 @@ HX_NO_SSE static void hx_gf1_program_part_end(hx_audio_state_t *st, uint8_t part
     hx_gf1_write8(base, GF1_VB_CTRL, ctrl_l);
 }
 
+HX_NO_SSE static uint16_t hx_gf1_lin16_to_vol(uint16_t v16) {
+    if (v16 == 0u) {
+        return 0x0800u;
+    }
+    uint32_t x = ((uint32_t)v16 * 57344u + 32767u) / 65535u;
+    if (x == 0u) {
+        return 0x0800u;
+    }
+    uint32_t msb = 15u;
+    while (msb > 0u && ((x >> msb) & 1u) == 0u) {
+        msb--;
+    }
+    uint32_t mant = (msb >= 8u) ? ((x >> (msb - 8u)) & 0xFFu) : ((x << (8u - msb)) & 0xFFu);
+    uint32_t vol = (msb << 12) | (mant << 4);
+    if (vol < 0x0800u) vol = 0x0800u;
+    if (vol > GF1_PCM_VOLUME) vol = GF1_PCM_VOLUME;
+    return (uint16_t)vol;
+}
+
+HX_NO_SSE void hx_gf1_pcm_apply_vol(hx_audio_state_t *st) {
+    if (!st || st->backend != HX_AUDIO_GUS_GF1 || !st->prepared) {
+        return;
+    }
+    uint16_t base = st->gus_base;
+    uint16_t vl = (uint16_t)(st->wave_vol & 0xFFFFu);
+    uint16_t vr = (uint16_t)(st->wave_vol >> 16);
+    uint32_t eflags = hx_irq_save_cli();
+    if (st->channels == 2u) {
+        hx_gf1_select_voice(base, 0u);
+        hx_gf1_write16(base, GF1_VB_VOL_CUR, hx_gf1_lin16_to_vol(vl));
+        hx_gf1_select_voice(base, 1u);
+        hx_gf1_write16(base, GF1_VB_VOL_CUR, hx_gf1_lin16_to_vol(vr));
+    } else {
+        uint16_t vm = (uint16_t)(((uint32_t)vl + (uint32_t)vr + 1u) >> 1);
+        hx_gf1_select_voice(base, 0u);
+        hx_gf1_write16(base, GF1_VB_VOL_CUR, hx_gf1_lin16_to_vol(vm));
+    }
+    hx_irq_restore(eflags);
+}
+
 HX_NO_SSE void hx_gf1_pcm_prepare_and_start(hx_audio_state_t *st) {
     uint16_t base  = st->gus_base;
     uint8_t  is_16 = (st->bits_per_sample == 16u) ? 1u : 0u;
     uint8_t  is_st = (st->channels == 2u) ? 1u : 0u;
+    uint16_t vl_lin = (uint16_t)(st->wave_vol & 0xFFFFu);
+    uint16_t vr_lin = (uint16_t)(st->wave_vol >> 16);
+    uint16_t vol_l = is_st ? hx_gf1_lin16_to_vol(vl_lin)
+                           : hx_gf1_lin16_to_vol((uint16_t)(((uint32_t)vl_lin + (uint32_t)vr_lin + 1u) >> 1));
+    uint16_t vol_r = hx_gf1_lin16_to_vol(vr_lin);
     uint32_t eflags = hx_irq_save_cli();
 
     uint32_t part = st->dma_part;
@@ -821,8 +866,8 @@ HX_NO_SSE void hx_gf1_pcm_prepare_and_start(hx_audio_state_t *st) {
         hx_gf1_select_voice(base, 1u);
         hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
         hx_gf1_write16(base, GF1_VB_FREQ, fc);
-        hx_gf1_write8(base, GF1_VB_PAN, 0x0Fu);
-        hx_gf1_write16(base, GF1_VB_VOL_CUR, GF1_PCM_VOLUME);
+        hx_gf1_write8(base, GF1_VB_PAN, st->swap_lr ? 0x00u : 0x0Fu);
+        hx_gf1_write16(base, GF1_VB_VOL_CUR, vol_r);
         hx_gf1_write8(base, GF1_VB_VOL_CTRL, 0x03u);
         hx_gf1_write16(base, GF1_VB_START_HI, rs_hi);
         hx_gf1_write16(base, GF1_VB_START_LO, rs_lo);
@@ -840,8 +885,8 @@ HX_NO_SSE void hx_gf1_pcm_prepare_and_start(hx_audio_state_t *st) {
     hx_gf1_select_voice(base, 0u);
     hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
     hx_gf1_write16(base, GF1_VB_FREQ, fc);
-    hx_gf1_write8(base, GF1_VB_PAN, is_st ? 0x00u : 0x07u);
-    hx_gf1_write16(base, GF1_VB_VOL_CUR, GF1_PCM_VOLUME);
+    hx_gf1_write8(base, GF1_VB_PAN, is_st ? (st->swap_lr ? 0x0Fu : 0x00u) : 0x07u);
+    hx_gf1_write16(base, GF1_VB_VOL_CUR, vol_l);
     hx_gf1_write16(base, GF1_VB_START_HI, s_hi);
     hx_gf1_write16(base, GF1_VB_START_LO, s_lo);
     hx_gf1_write16(base, GF1_VB_ACC_HI, s_hi);

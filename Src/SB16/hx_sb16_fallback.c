@@ -137,6 +137,25 @@ HX_NO_SSE int32_t hx_sb16_detect_and_init(hx_audio_state_t *st) {
     return 1;
 }
 
+HX_NO_SSE void hx_sb16_apply_vol(hx_audio_state_t *st) {
+    if (!st || st->backend != HX_AUDIO_SB16 || st->sb_base == 0u) {
+        return;
+    }
+    uint16_t vl = (uint16_t)(st->wave_vol & 0xFFFFu);
+    uint16_t vr = (uint16_t)(st->wave_vol >> 16);
+    uint32_t eflags = hx_irq_save_cli();
+    if (st->sb_dsp_ver >= 4u) {
+        hx_outb((uint16_t)(st->sb_base + 4u), 0x32u);
+        hx_outb((uint16_t)(st->sb_base + 5u), (uint8_t)((vl >> 11) << 3));
+        hx_outb((uint16_t)(st->sb_base + 4u), 0x33u);
+        hx_outb((uint16_t)(st->sb_base + 5u), (uint8_t)((vr >> 11) << 3));
+    } else {
+        hx_outb((uint16_t)(st->sb_base + 4u), 0x04u);
+        hx_outb((uint16_t)(st->sb_base + 5u), (uint8_t)(((vl >> 12) << 4) | (vr >> 12)));
+    }
+    hx_irq_restore(eflags);
+}
+
 HX_NO_SSE void hx_sb16_prepare_and_start(hx_audio_state_t *st) {
     uint8_t ch = (st->bits_per_sample == 16u && st->sb_dma_high >= 0)
         ? (uint8_t)st->sb_dma_high
@@ -183,6 +202,7 @@ HX_NO_SSE void hx_sb16_prepare_and_start(hx_audio_state_t *st) {
         hx_sb_write_dsp(st->sb_base, (uint8_t)(cnt & 0xFFu));
         hx_sb_write_dsp(st->sb_base, (uint8_t)((cnt >> 8) & 0xFFu));
     }
+    hx_sb16_apply_vol(st);
     st->prepared = 1u;
 }
 

@@ -193,6 +193,8 @@ HX_NO_SSE void              hx_gus_midi_synth_short(uint8_t status,
                                                     uint8_t mt32_level_scale,
                                                     int8_t  mt32_pan_override);
 HX_NO_SSE void              hx_gus_midi_apply_master_vol(uint8_t vol_0_127);
+HX_NO_SSE void              hx_gus_midi_set_winmm_vol(uint32_t dwVolume);
+HX_NO_SSE uint32_t          hx_gus_midi_get_winmm_vol(void);
 HX_NO_SSE void              hx_gus_midi_uart_tx(uint16_t base, uint8_t byte);
 HX_NO_SSE void              hx_gus_midi_uart_init(uint16_t base);
 HX_NO_SSE void              hx_gus_midi_reset_state_only(void);

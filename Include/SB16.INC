@@ -51,6 +51,10 @@ SndReinit		proto
 SndSetEventProc proto :ptr
 SndSetMidiDevice proto :DWORD, :ptr MIDIPROCS
 SndSetWaveFormat proto :ptr WAVEFORMATEX, :DWORD
+SndSetWaveVolume proto :DWORD
+SndGetWaveVolume proto
+SndSetMidiVolume proto :DWORD
+SndGetMidiVolume proto
 else
 externdef stdcall _imp__SndClearBuffer@8:pfunc@8
 externdef stdcall _imp__SndContinue@0:pfunc@0
@@ -66,6 +70,10 @@ externdef stdcall _imp__SndReinit@0:pfunc@0
 externdef stdcall _imp__SndSetEventProc@4:pfunc@4
 externdef stdcall _imp__SndSetMidiDevice@8:pfunc@8
 externdef stdcall _imp__SndSetWaveFormat@8:pfunc@8
+externdef stdcall _imp__SndSetWaveVolume@4:pfunc@4
+externdef stdcall _imp__SndGetWaveVolume@0:pfunc@0
+externdef stdcall _imp__SndSetMidiVolume@4:pfunc@4
+externdef stdcall _imp__SndGetMidiVolume@0:pfunc@0
 
 SndClearBuffer  	equ <_imp__SndClearBuffer@8>
 SndContinue 		equ <_imp__SndContinue@0>
@@ -81,6 +89,10 @@ SndReinit           equ <_imp__SndReinit@0>
 SndSetEventProc     equ <_imp__SndSetEventProc@4>
 SndSetMidiDevice    equ <_imp__SndSetMidiDevice@8>
 SndSetWaveFormat    equ <_imp__SndSetWaveFormat@8>
+SndSetWaveVolume    equ <_imp__SndSetWaveVolume@4>
+SndGetWaveVolume    equ <_imp__SndGetWaveVolume@0>
+SndSetMidiVolume    equ <_imp__SndSetMidiVolume@4>
+SndGetMidiVolume    equ <_imp__SndGetMidiVolume@0>
 
 endif
 

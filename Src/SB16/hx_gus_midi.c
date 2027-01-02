@@ -88,6 +88,7 @@ typedef struct hx_midi_chan {
     uint8_t  expr_cc11;
     uint8_t  pan_cc10;
     uint8_t  sustain_cc64;
+    uint8_t  reverb_cc91;
     uint8_t  bend_range_semi;
     uint8_t  rpn_msb;
     uint8_t  rpn_lsb;
@@ -98,6 +99,7 @@ typedef struct hx_midi_voice {
     uint8_t              active;
     uint8_t              releasing;
     uint8_t              sustained;
+    uint8_t              is_echo;
     uint8_t              channel;
     uint8_t              note;
     uint8_t              velocity;
@@ -113,6 +115,8 @@ static hx_midi_chan_t  g_chans[16];
 static hx_midi_voice_t g_voices[32];
 static uint32_t        g_voice_tick = 1u;
 static uint8_t         g_master_vol = 127u;
+static uint32_t        g_winmm_midi_vol_dw = 0xFFFFFFFFu;
+static uint8_t         g_winmm_midi_vol7   = 127u;
 
 /* Compute bent note frequency in mHz (overflow-free, zero libgcc) */
 HX_NO_SSE static uint32_t midi_calc_freq_mhz(uint8_t note, uint16_t bend, uint8_t range_semi) {
@@ -176,6 +180,7 @@ HX_NO_SSE static uint16_t midi_calc_vol16(uint8_t ch, uint8_t vel, uint8_t level
     v = (v * (uint32_t)g_chans[ch].expr_cc11) / 127u;
     v = (v * (uint32_t)level_scale) / 127u;
     v = (v * (uint32_t)g_master_vol) / 127u;
+    v = (v * (uint32_t)g_winmm_midi_vol7) / 127u;
     if (v > 127u) v = 127u;
     uint16_t gf = g_gf1_vol_lut[v];
     if (gf < GF1_MIN_VOL16) gf = GF1_MIN_VOL16;
@@ -185,7 +190,28 @@ HX_NO_SSE static uint16_t midi_calc_vol16(uint8_t ch, uint8_t vel, uint8_t level
 
 HX_NO_SSE static uint8_t midi_pan_to_gf1(uint8_t pan_0_127) {
     uint32_t p = ((uint32_t)(pan_0_127 & 0x7Fu) * 15u + 63u) / 127u;
-    return (p > 15u) ? 15u : (uint8_t)p;
+    if (p > 15u) p = 15u;
+    if (g_hx_audio.swap_lr) p = 15u - p;
+    return (uint8_t)p;
+}
+
+HX_NO_SSE static uint8_t midi_voice_release_rate(const hx_midi_voice_t *mv) {
+    uint8_t r = (mv->wave && mv->wave->env_rate[3] != 0u) ? mv->wave->env_rate[3] : 0x48u;
+    uint32_t pre  = (uint32_t)((r >> 6) & 3u);
+    uint32_t mant = (uint32_t)(r & 0x3Fu);
+    if (mant == 0u) mant = 1u;
+    if (mv->is_echo || g_chans[mv->channel].reverb_cc91 >= 40u) {
+        if (pre < 2u && mant <= 16u) {
+            pre++;
+            mant *= 4u;
+            if (mant > 63u) mant = 63u;
+        } else {
+            mant = (mant + 1u) >> 1;
+        }
+    }
+    if (pre > 2u) pre = 2u;
+    if (pre == 2u && mant < 5u) mant = 5u; /* ~0.9s max tail, never hangs voices */
+    return (uint8_t)((pre << 6) | (mant & 0x3Fu));
 }
 
 HX_NO_SSE static void midi_voice_range(const hx_audio_state_t *st,
@@ -211,6 +237,7 @@ HX_NO_SSE static void midi_release_voice_hw(hx_audio_state_t *st, uint8_t v) {
     g_voices[v].active    = 0u;
     g_voices[v].releasing = 0u;
     g_voices[v].sustained = 0u;
+    g_voices[v].is_echo   = 0u;
 }
 
 HX_NO_SSE static uint8_t midi_alloc_voice(hx_audio_state_t *st) {
@@ -262,10 +289,10 @@ HX_NO_SSE static void midi_start_release_hw(hx_audio_state_t *st, uint8_t v) {
         midi_release_voice_hw(st, v);
         return;
     }
-    /* Ramp down to clamped minimum (0x08) with volume IRQ enabled */
+    /* Ramp down to clamped minimum (0x08) using per-patch/CC91 release rate */
     hx_gf1_write8(base, GF1_VB_VOL_START, GF1_MIN_VOL_REG);
     hx_gf1_write8(base, GF1_VB_VOL_END, cur_hi);
-    hx_gf1_write8(base, GF1_VB_VOL_RATE, 0x3Fu);
+    hx_gf1_write8(base, GF1_VB_VOL_RATE, midi_voice_release_rate(&g_voices[v]));
     hx_gf1_write8(base, GF1_VB_VOL_CTRL, 0x60u); /* DIR_DOWN | IRQ_ENABLE */
 }
 
@@ -346,6 +373,7 @@ HX_NO_SSE static void midi_note_on(hx_audio_state_t *st,
     g_voices[v].active        = 1u;
     g_voices[v].releasing     = 0u;
     g_voices[v].sustained     = 0u;
+    g_voices[v].is_echo       = 0u;
     g_voices[v].channel       = ch;
     g_voices[v].note          = note;
     g_voices[v].velocity      = vel;
@@ -355,6 +383,69 @@ HX_NO_SSE static void midi_note_on(hx_audio_state_t *st,
     g_voices[v].start_tick    = ++g_voice_tick;
     g_voices[v].slot          = slot;
     g_voices[v].wave          = w;
+
+    /* Hardware CC 91 stereo reverb bloom: zero-timer opposite-pan swell-in ghost voice */
+    uint8_t rev91 = g_chans[ch].reverb_cc91;
+    if (!is_drum && rev91 >= 40u) {
+        uint8_t first_v = 0u, last_v = 13u;
+        midi_voice_range(st, &first_v, &last_v);
+        uint32_t free_cnt = 0u;
+        int32_t  ev_idx = -1;
+        for (uint8_t fv = first_v; fv <= last_v; fv++) {
+            if (!g_voices[fv].active) {
+                if (ev_idx < 0) ev_idx = (int32_t)fv;
+                free_cnt++;
+            }
+        }
+        if (free_cnt >= 4u && ev_idx >= 0) {
+            hx_gus_patch_slot_t *eslot = hx_gus_pat_acquire(st, prog, note, 0u, is_mt32, b_ov);
+            if (eslot) {
+                uint8_t  ev = (uint8_t)ev_idx;
+                uint32_t echo_fc32 = (uint32_t)fc + (((uint32_t)fc + 256u) >> 9); /* +3 cents detune */
+                uint16_t echo_fc = (echo_fc32 > 0xFFFFu) ? 0xFFFFu : (uint16_t)echo_fc32;
+                uint8_t  echo_pan = (uint8_t)(15u - gf1_pan);
+                uint32_t e_vel = ((uint32_t)vel * (32u + ((uint32_t)rev91 >> 2))) / 127u;
+                if (e_vel < 1u) e_vel = 1u;
+                if (e_vel > 127u) e_vel = 127u;
+                uint16_t echo_vol16 = midi_calc_vol16(ch, (uint8_t)e_vel, mt32_level_scale);
+                uint8_t  echo_vol_hi = (uint8_t)(echo_vol16 >> 8);
+                if (echo_vol_hi < GF1_MIN_VOL_REG) echo_vol_hi = GF1_MIN_VOL_REG;
+
+                hx_gf1_select_voice(base, ev);
+                hx_gf1_ctrl_stop(base, GF1_VB_CTRL);
+                hx_gf1_ctrl_stop(base, GF1_VB_VOL_CTRL);
+                hx_gf1_write16(base, GF1_VB_FREQ, echo_fc);
+                hx_gf1_write8(base, GF1_VB_PAN, echo_pan);
+                hx_gf1_write8(base, GF1_VB_VOL_RATE, 0x46u); /* ~100 ms bloom swell-in */
+                hx_gf1_write8(base, GF1_VB_VOL_START, GF1_MIN_VOL_REG);
+                hx_gf1_write8(base, GF1_VB_VOL_END, echo_vol_hi);
+                hx_gf1_write16(base, GF1_VB_VOL_CUR, GF1_MIN_VOL16);
+                hx_gf1_write8(base, GF1_VB_VOL_CTRL, 0x00u); /* DIR_UP, stop at end, no IRQ */
+                hx_gf1_write16(base, GF1_VB_START_HI, s_hi);
+                hx_gf1_write16(base, GF1_VB_START_LO, s_lo);
+                hx_gf1_write16(base, GF1_VB_END_HI, e_hi);
+                hx_gf1_write16(base, GF1_VB_END_LO, e_lo);
+                hx_gf1_write16(base, GF1_VB_ACC_HI, a_hi);
+                hx_gf1_write16(base, GF1_VB_ACC_LO, a_lo);
+                hx_gf1_write8(base, GF1_VB_CTRL, ctrl);
+                hx_gf1_delay(base);
+
+                g_voices[ev].active        = 1u;
+                g_voices[ev].releasing     = 0u;
+                g_voices[ev].sustained     = 0u;
+                g_voices[ev].is_echo       = 1u;
+                g_voices[ev].channel       = ch;
+                g_voices[ev].note          = note;
+                g_voices[ev].velocity      = (uint8_t)e_vel;
+                g_voices[ev].level_scale   = mt32_level_scale;
+                g_voices[ev].is_16bit      = w->is_16bit;
+                g_voices[ev].note_freq_mhz = note_mhz;
+                g_voices[ev].start_tick    = ++g_voice_tick;
+                g_voices[ev].slot          = eslot;
+                g_voices[ev].wave          = w;
+            }
+        }
+    }
 
     hx_irq_restore(eflags);
 }
@@ -444,6 +535,20 @@ HX_NO_SSE void hx_gus_midi_apply_master_vol(uint8_t vol_0_127) {
     }
 }
 
+HX_NO_SSE void hx_gus_midi_set_winmm_vol(uint32_t dwVolume) {
+    g_winmm_midi_vol_dw = dwVolume;
+    uint32_t avg = ((dwVolume & 0xFFFFu) + (dwVolume >> 16) + 1u) >> 1;
+    uint32_t v7 = (avg * 127u + 32767u) / 65535u;
+    g_winmm_midi_vol7 = (v7 > 127u) ? 127u : (uint8_t)v7;
+    for (uint8_t ch = 0u; ch < 16u; ch++) {
+        midi_update_chan_vol(&g_hx_audio, ch);
+    }
+}
+
+HX_NO_SSE uint32_t hx_gus_midi_get_winmm_vol(void) {
+    return g_winmm_midi_vol_dw;
+}
+
 HX_NO_SSE void hx_gus_midi_all_off(hx_audio_state_t *st) {
     if (!st || (st->backend != HX_AUDIO_GUS_MAX && st->backend != HX_AUDIO_GUS_GF1)) {
         return;
@@ -464,6 +569,7 @@ HX_NO_SSE void hx_gus_midi_reset_state_only(void) {
         g_chans[ch].expr_cc11       = 127u;
         g_chans[ch].pan_cc10        = 64u;
         g_chans[ch].sustain_cc64    = 0u;
+        g_chans[ch].reverb_cc91     = 0u;
         g_chans[ch].bend_range_semi = 2u;
         g_chans[ch].rpn_msb         = 127u;
         g_chans[ch].rpn_lsb         = 127u;
@@ -563,6 +669,9 @@ HX_NO_SSE void hx_gus_midi_synth_short(uint8_t status, uint8_t data1, uint8_t da
                         hx_irq_restore(ef);
                     }
                     break;
+                case 91u: /* Reverb / Stereo Bloom Send */
+                    g_chans[ch].reverb_cc91 = data2;
+                    break;
                 case 100u:
                     g_chans[ch].rpn_lsb = data2;
                     break;
@@ -587,6 +696,7 @@ HX_NO_SSE void hx_gus_midi_synth_short(uint8_t status, uint8_t data1, uint8_t da
                 case 121u: /* Reset All Controllers */
                     g_chans[ch].expr_cc11 = 127u;
                     g_chans[ch].sustain_cc64 = 0u;
+                    g_chans[ch].reverb_cc91 = 0u;
                     g_chans[ch].pitch_bend = 8192u;
                     midi_update_chan_vol(st, ch);
                     midi_update_chan_bend(st, ch);

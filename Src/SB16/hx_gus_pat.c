@@ -841,10 +841,20 @@ HX_NO_SSE void hx_gus_pat_init(hx_audio_state_t *st) {
     /* Always upload built-in fallback synth bank (<3 KB) */
     pat_upload_builtins(st);
 
-    /* Probe ULTRADIR for GM .PAT config */
+    /* Probe optional open-source GM .PAT config override (takes priority over ULTRADIR) */
+    char gm_cfg[160];
+    uint32_t glen = GetEnvironmentVariableA("HX_GM_CFG", gm_cfg, sizeof(gm_cfg));
+    if (glen > 0u && glen < sizeof(gm_cfg)) {
+        gm_cfg[glen] = '\0';
+        if (pat_load_cfg_file(gm_cfg, g_gm_mel, g_gm_drum, g_ultra_dir, sizeof(g_ultra_dir))) {
+            g_has_gm_cfg = 1u;
+        }
+    }
+
+    /* Probe ULTRADIR for GM .PAT config fallback (and MT32\MT32.CFG below) */
     char env_dir[112];
     uint32_t dlen = GetEnvironmentVariableA("ULTRADIR", env_dir, sizeof(env_dir));
-    if (dlen > 0u && dlen < sizeof(env_dir)) {
+    if (!g_has_gm_cfg && dlen > 0u && dlen < sizeof(env_dir)) {
         env_dir[dlen] = '\0';
         static const char *const gm_candidates[3] = {
             "ULTRASND.INI",

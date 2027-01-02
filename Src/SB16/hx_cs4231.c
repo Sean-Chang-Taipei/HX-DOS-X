@@ -224,6 +224,35 @@ HX_NO_SSE void hx_cs4231_set_format(hx_audio_state_t *st) {
     hx_irq_restore(eflags);
 }
 
+HX_NO_SSE static uint8_t hx_cs_lin16_to_atten(uint16_t v16) {
+    if (v16 == 0u) {
+        return 0x80u; /* Mute */
+    }
+    if (v16 >= 0xFFFFu) {
+        return 0x00u; /* 0 dB */
+    }
+    uint32_t msb = 15u;
+    while (msb > 0u && ((v16 >> msb) & 1u) == 0u) {
+        msb--;
+    }
+    uint32_t frac2 = (msb >= 2u) ? ((v16 >> (msb - 2u)) & 3u) : 0u;
+    uint32_t atten = (15u - msb) * 4u + (3u - frac2);
+    if (atten > 63u) {
+        atten = 63u;
+    }
+    return (uint8_t)atten;
+}
+
+HX_NO_SSE void hx_cs4231_apply_vol(hx_audio_state_t *st) {
+    if (!st || st->backend != HX_AUDIO_GUS_MAX || !st->prepared || st->paused) {
+        return;
+    }
+    uint32_t eflags = hx_irq_save_cli();
+    hx_cs_out(st, CS_LEFT_OUT, hx_cs_lin16_to_atten((uint16_t)(st->wave_vol & 0xFFFFu)));
+    hx_cs_out(st, CS_RIGHT_OUT, hx_cs_lin16_to_atten((uint16_t)(st->wave_vol >> 16)));
+    hx_irq_restore(eflags);
+}
+
 HX_NO_SSE void hx_cs4231_prepare_and_start(hx_audio_state_t *st) {
     uint32_t eflags = hx_irq_save_cli();
 
@@ -251,8 +280,8 @@ HX_NO_SSE void hx_cs4231_prepare_and_start(hx_audio_state_t *st) {
     hx_cs_out(st, CS_IFACE_CTRL, (uint8_t)(st->codec_reg_img[CS_IFACE_CTRL] | CS_PLAY_EN));
 
     /* Unmute DAC outputs after playback begins (anti-pop) */
-    hx_cs_out(st, CS_LEFT_OUT, 0x00u);
-    hx_cs_out(st, CS_RIGHT_OUT, 0x00u);
+    hx_cs_out(st, CS_LEFT_OUT, hx_cs_lin16_to_atten((uint16_t)(st->wave_vol & 0xFFFFu)));
+    hx_cs_out(st, CS_RIGHT_OUT, hx_cs_lin16_to_atten((uint16_t)(st->wave_vol >> 16)));
 
     st->prepared = 1u;
     hx_irq_restore(eflags);

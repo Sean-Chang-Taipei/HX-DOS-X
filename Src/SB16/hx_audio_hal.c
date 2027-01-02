@@ -112,6 +112,18 @@ HX_NO_SSE uint32_t HX_STDCALL SndInit(void) {
         return (st->backend != HX_AUDIO_NONE) ? 1u : 0u;
     }
     st->initialized = 1u;
+    st->wave_vol    = 0xFFFFFFFFu;
+    st->swap_lr     = 0u;
+    {
+        char sw[16];
+        uint32_t sl = GetEnvironmentVariableA("HX_AUDIO_SWAP_LR", sw, sizeof(sw));
+        if (sl > 0u && sl < sizeof(sw)) {
+            sw[sl] = '\0';
+            if (hx_strieq_ascii(sw, "1") || hx_strieq_ascii(sw, "on") || hx_strieq_ascii(sw, "true")) {
+                st->swap_lr = 1u;
+            }
+        }
+    }
 
     char mode[32];
     uint32_t mlen = GetEnvironmentVariableA("HX_AUDIO", mode, sizeof(mode));
@@ -434,4 +446,33 @@ HX_NO_SSE void HX_STDCALL SndSetMidiDevice(uint32_t uDevice, HX_MIDIPROCS *pProc
         pProcs->pWriteCmd      = (void *)&hx_gus_midi_write_cmd_stub;
         pProcs->pWriteShortMsg = (void *)&hx_gus_midi_write_short_stub;
     }
+}
+
+HX_NO_SSE uint32_t HX_STDCALL SndSetWaveVolume(uint32_t dwVolume) {
+    hx_audio_state_t *st = &g_hx_audio;
+    st->wave_vol = dwVolume;
+    if (st->backend == HX_AUDIO_GUS_MAX) {
+        hx_cs4231_apply_vol(st);
+    } else if (st->backend == HX_AUDIO_GUS_GF1) {
+        hx_gf1_pcm_apply_vol(st);
+    } else if (st->backend == HX_AUDIO_SB16) {
+        hx_sb16_apply_vol(st);
+    }
+    return 1u;
+}
+
+HX_NO_SSE uint32_t HX_STDCALL SndGetWaveVolume(void) {
+    if (!g_hx_audio.initialized) {
+        return 0xFFFFFFFFu;
+    }
+    return g_hx_audio.wave_vol;
+}
+
+HX_NO_SSE uint32_t HX_STDCALL SndSetMidiVolume(uint32_t dwVolume) {
+    hx_gus_midi_set_winmm_vol(dwVolume);
+    return 1u;
+}
+
+HX_NO_SSE uint32_t HX_STDCALL SndGetMidiVolume(void) {
+    return hx_gus_midi_get_winmm_vol();
 }

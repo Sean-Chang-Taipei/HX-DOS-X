@@ -40,14 +40,16 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features **de
 
 ## 3. Audio & Music SDK (`SB16.DLL` / `WINMM.DLL` / `DSOUND.DLL`)
 
-- [ ] **WinMM Independent Master Volume APIs**:
-  - Implement `midiOutSetVolume` / `midiOutGetVolume` (advertise `MIDICAPS_VOLUME` in `SrcEmu/WINMM/MIDIOUT.ASM`, wired via `SB16.DLL` to existing `hx_gus_midi_apply_master_vol()` in [`Src/SB16/hx_gus_midi.c`](../Src/SB16/hx_gus_midi.c)).
-  - Implement `waveOutSetVolume` / `waveOutGetVolume` (advertise `WAVECAPS_VOLUME` in `SrcEmu/WINMM/WAVEOUT.ASM`, scaling GF1 PCM / CS4231 / SB16 output in `SB16.DLL`).
-  - Allows native Win95 games and `SHMUP2D` to adjust SFX and MIDI BGM volume independently without manual `CC 7` ducking.
-- [ ] **Open-Source GM SoundFont Pipeline (DOS Retro Game SDK)**:
-  - Add `HX_GM_CFG` environment override in [`Src/SB16/hx_gus_pat.c`](../Src/SB16/hx_gus_pat.c) (taking priority over `ULTRADIR`).
-  - Build offline `.SF2` → GUS 8.3 `.PAT` baker (`bake_sf2_pat`, 16-bit, `<= 32 KB`/patch).
-  - Default redistributable GM bank candidate: **FluidR3_GM (MIT License)** (secondary: **GeneralUser GS** with provenance caveat; avoid GPL **TimGM6mb** as default SDK asset).
+- [x] **WinMM Independent Master Volume APIs** *(Complete — Verified in QEMU 54/54 & Real-HW VOLTEST.EXE PASS)*:
+  - Implemented `midiOutSetVolume` / `midiOutGetVolume` (advertising `MIDICAPS_VOLUME` in `SrcEmu/WINMM/MIDIOUT.ASM`, wired via `SB16.DLL` `SndSetMidiVolume`/`SndGetMidiVolume` to `hx_gus_midi_set_winmm_vol()` / `hx_gus_midi_get_winmm_vol()` in [`Src/SB16/hx_gus_midi.c`](../Src/SB16/hx_gus_midi.c), persisting across `midiOutReset()`).
+  - Implemented `waveOutSetVolume` / `waveOutGetVolume` (advertising `WAVECAPS_VOLUME | WAVECAPS_LRVOLUME` in `SrcEmu/WINMM/WAVEOUT.ASM`, wired via `SB16.DLL` `SndSetWaveVolume`/`SndGetWaveVolume` to GF1 PCM L/R, CS4231A, and SB16/Pro mixer registers).
+  - Added opt-in global stereo L/R swap (`HX_AUDIO_SWAP_LR=1`, default OFF) and standalone real-HW verifier [`tools/hx_voltest/voltest.c`](../tools/hx_voltest/voltest.c).
+  - Verified independently on GF1 hardware registers (`M2A_WAVE_VOL=PASS V0=0xDC00 V1=0xEC00`, `M2B_MIDI_VOL=PASS VF=0xD9B0 VQ=0x9880`, real-HW `VOLTEST_RESULT=PASS`).
+- [x] **Open-Source GM SoundFont Pipeline (DOS Retro Game SDK)** *(Complete — Verified in QEMU 54/54 & Real-HW GF1)*:
+  - Added `HX_GM_CFG` environment override in [`Src/SB16/hx_gus_pat.c`](../Src/SB16/hx_gus_pat.c) (taking priority over `ULTRADIR`, while retaining `ULTRADIR` and `HX_MT32_CFG` fallback).
+  - Added GF1 per-patch release envelopes (`GEN_RELEASE_VOL_ENV`) and `CC 91` hardware stereo bloom ghost voices in [`Src/SB16/hx_gus_midi.c`](../Src/SB16/hx_gus_midi.c).
+  - Built zero-dependency C++17 `.SF2` → GUS 8.3 `.PAT` baker [`tools/bake_sf2_pat/bake_sf2_pat.cpp`](../tools/bake_sf2_pat/bake_sf2_pat.cpp) (`README.md` included; emits `G000..G127.PAT`, `D027..D087.PAT`, `GM.CFG`, `--make-test-sf2` self-test, Creative/FluidSynth `0.4×` attenuation scale, and fallback stereo pairing for broken `wSampleLink == 0` headers; `M2B_GM_SF2_PAT=PASS F2=512`).
+  - Real-HW bank choice: **GeneralUser GS v1.471** primary (compact 32 kHz mono samples, matches Gravis balance well) / **SGM-V2.01** candidate; **FluidR3_GM (MIT License)** kept as MIT fallback (avoid GPL **TimGM6mb** as default SDK asset).
   - Keep MT-32 / CM-32L strictly for legacy compatibility and testing (never bundle Roland ROMs or derived `.PAT` banks).
 - [ ] **Optional Freestanding Ogg Vorbis Streaming**:
   - Stream compressed digital BGM through `DSOUND.DLL` for new DOS Retro Game SDK titles.

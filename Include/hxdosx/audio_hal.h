@@ -84,6 +84,7 @@ typedef struct hx_audio_state {
     uint32_t           bits_per_sample;
     uint32_t           channels;
     uint32_t           sample_rate;
+    uint32_t           wave_vol;
 
     HX_SNDEVENT_PROC   event_proc;
 
@@ -120,7 +121,7 @@ typedef struct hx_audio_state {
     uint8_t            gf1_cur_part;
     uint8_t            gf1_num_parts;
     uint8_t            gf1_pcm_ctrl;
-    uint8_t            pad1;
+    uint8_t            swap_lr;
     uint32_t           gf1_ring_chan_bytes;
     uint32_t           gf1_part_chan_bytes;
     uint32_t           gf1_base_l;
@@ -207,6 +208,7 @@ HX_NO_SSE void     hx_gf1_pcm_continue(hx_audio_state_t *st);
 HX_NO_SSE void     hx_gf1_pcm_stop(hx_audio_state_t *st);
 HX_NO_SSE void     hx_gf1_pcm_poll_recover(hx_audio_state_t *st);
 HX_NO_SSE uint32_t hx_gf1_pcm_play_delta(hx_audio_state_t *st);
+HX_NO_SSE void     hx_gf1_pcm_apply_vol(hx_audio_state_t *st);
 
 /* hx_cs4231.c */
 HX_NO_SSE int32_t  hx_cs4231_probe_and_init(hx_audio_state_t *st);
@@ -217,6 +219,7 @@ HX_NO_SSE void     hx_cs4231_pause(hx_audio_state_t *st);
 HX_NO_SSE void     hx_cs4231_continue(hx_audio_state_t *st);
 HX_NO_SSE void     hx_cs4231_deinit(hx_audio_state_t *st);
 HX_NO_SSE uint32_t hx_cs4231_play_delta(hx_audio_state_t *st);
+HX_NO_SSE void     hx_cs4231_apply_vol(hx_audio_state_t *st);
 
 /* hx_sb16_fallback.c */
 HX_NO_SSE int32_t  hx_sb16_detect_and_init(hx_audio_state_t *st);
@@ -226,6 +229,7 @@ HX_NO_SSE int32_t  hx_sb16_isr_handle(hx_audio_state_t *st);
 HX_NO_SSE void     hx_sb16_pause(hx_audio_state_t *st);
 HX_NO_SSE void     hx_sb16_continue(hx_audio_state_t *st);
 HX_NO_SSE uint32_t hx_sb16_play_delta(hx_audio_state_t *st);
+HX_NO_SSE void     hx_sb16_apply_vol(hx_audio_state_t *st);
 HX_NO_SSE uint32_t HX_CDECL hx_sb_mpu_reset_c(void);
 HX_NO_SSE uint8_t  HX_CDECL hx_sb_mpu_read_data_c(void);
 HX_NO_SSE void     HX_CDECL hx_sb_mpu_write_data_c(uint8_t data);

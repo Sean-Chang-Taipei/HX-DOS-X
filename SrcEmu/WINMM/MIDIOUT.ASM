@@ -494,7 +494,7 @@ endif
 				mov [edx].MIDIOUTCAPSA.wVoices, 128
 				mov [edx].MIDIOUTCAPSA.wNotes, 128
 				mov [edx].MIDIOUTCAPSA.wChannelMask, -1
-				mov [edx].MIDIOUTCAPSA.dwSupport, 0
+				mov [edx].MIDIOUTCAPSA.dwSupport, MIDICAPS_VOLUME
 				mov eax, MMSYSERR_NOERROR
 				jmp exit
 			.endif
@@ -534,15 +534,73 @@ endif
 midiOutGetNumDevs endp
 
 midiOutSetVolume proc public hmo:DWORD, dwVolume:DWORD
-		mov eax, MMSYSERR_INVALHANDLE
-		@strace <"midiOutSetVolume(", hmo, ", ", dwVolume, ")=", eax, " *** unsupp ***">
+		mov ecx, hmo
+if ?SBMIDI
+		.if ((g_hmo && (ecx == g_hmo)) || (ecx == 0) || (ecx == 1) || (ecx == MIDI_MAPPER))
+else
+		.if ((g_hmo && (ecx == g_hmo)) || (ecx == 0) || (ecx == MIDI_MAPPER))
+endif
+			invoke SndInit
+			.if (!eax)
+				mov eax, MMSYSERR_NODRIVER
+				jmp exit
+			.endif
+			invoke SndGetCaps
+			.if (!edx)
+				mov eax, MMSYSERR_NODRIVER
+				jmp exit
+			.endif
+			invoke SndGetMidiPort
+			.if (eax == -1)
+				mov eax, MMSYSERR_NODRIVER
+				jmp exit
+			.endif
+			invoke SndSetMidiVolume, dwVolume
+			mov eax, MMSYSERR_NOERROR
+		.else
+			mov eax, MMSYSERR_INVALHANDLE
+		.endif
+exit:
+		@strace <"midiOutSetVolume(", hmo, ", ", dwVolume, ")=", eax>
 		ret
 		align 4
 midiOutSetVolume endp
 
 midiOutGetVolume proc public hmo:dword, pVol:ptr DWORD
-		mov eax, MMSYSERR_INVALHANDLE
-		@strace <"midiOutGetVolume(", hmo, ", ", pVol, ")=", eax, " *** unsupp ">
+		.if (!pVol)
+			mov eax, MMSYSERR_INVALPARAM
+			jmp exit
+		.endif
+		mov ecx, hmo
+if ?SBMIDI
+		.if ((g_hmo && (ecx == g_hmo)) || (ecx == 0) || (ecx == 1) || (ecx == MIDI_MAPPER))
+else
+		.if ((g_hmo && (ecx == g_hmo)) || (ecx == 0) || (ecx == MIDI_MAPPER))
+endif
+			invoke SndInit
+			.if (!eax)
+				mov eax, MMSYSERR_NODRIVER
+				jmp exit
+			.endif
+			invoke SndGetCaps
+			.if (!edx)
+				mov eax, MMSYSERR_NODRIVER
+				jmp exit
+			.endif
+			invoke SndGetMidiPort
+			.if (eax == -1)
+				mov eax, MMSYSERR_NODRIVER
+				jmp exit
+			.endif
+			invoke SndGetMidiVolume
+			mov ecx, pVol
+			mov [ecx], eax
+			mov eax, MMSYSERR_NOERROR
+		.else
+			mov eax, MMSYSERR_INVALHANDLE
+		.endif
+exit:
+		@strace <"midiOutGetVolume(", hmo, ", ", pVol, ")=", eax>
 		ret
 		align 4
 midiOutGetVolume endp

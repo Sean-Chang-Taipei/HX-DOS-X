@@ -16,4 +16,8 @@ EXPORTS
  SndSetEventProc
  SndSetWaveFormat
  SndSetMidiDevice
+ SndSetWaveVolume
+ SndGetWaveVolume
+ SndSetMidiVolume
+ SndGetMidiVolume
 

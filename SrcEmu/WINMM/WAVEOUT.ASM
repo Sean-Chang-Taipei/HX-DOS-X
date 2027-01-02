@@ -639,7 +639,18 @@ waveOutGetErrorTextA proc public mmrError:dword, pszText:ptr BYTE, cchText:DWORD
 waveOutGetErrorTextA endp
 
 waveOutSetVolume proc public hwo:DWORD, dwVolume:DWORD
-	mov eax, MMSYSERR_NODRIVER
+	mov eax, hwo
+	.if ((g_dwHWO && (eax == g_dwHWO)) || (eax == 0) || (eax == WAVE_MAPPER))
+		invoke SndInit
+		.if (eax)
+			invoke SndSetWaveVolume, dwVolume
+			mov eax, MMSYSERR_NOERROR
+		.else
+			mov eax, MMSYSERR_NODRIVER
+		.endif
+	.else
+		mov eax, MMSYSERR_INVALHANDLE
+	.endif
 	@strace <"waveOutSetVolume(", hwo, ", ", dwVolume, ")=", eax>
 	ret
 	align 4
@@ -665,7 +676,7 @@ waveOutGetDevCapsA proc public uses ebx uDeviceId:dword, lpWaveOutCaps:ptr WAVEO
 		mov [ebx].WAVEOUTCAPSA.dwFormats, eax
 		mov [ebx].WAVEOUTCAPSA.wChannels,2
 		mov [ebx].WAVEOUTCAPSA.wReserved1,0
-		mov [ebx].WAVEOUTCAPSA.dwSupport,0
+		mov [ebx].WAVEOUTCAPSA.dwSupport,WAVECAPS_VOLUME or WAVECAPS_LRVOLUME
 		mov eax, MMSYSERR_NOERROR
 	.else
 		mov eax, MMSYSERR_NODRIVER
@@ -703,8 +714,26 @@ waveOutGetPosition endp
 
 waveOutGetVolume proc public hwo:dword, pVol:ptr DWORD
 
-	mov eax, MMSYSERR_INVALHANDLE
-	@strace <"waveOutGetVolume()=", eax>
+	.if (!pVol)
+		mov eax, MMSYSERR_INVALPARAM
+		jmp @exit
+	.endif
+	mov eax, hwo
+	.if ((g_dwHWO && (eax == g_dwHWO)) || (eax == 0) || (eax == WAVE_MAPPER))
+		invoke SndInit
+		.if (eax)
+			invoke SndGetWaveVolume
+			mov ecx, pVol
+			mov [ecx], eax
+			mov eax, MMSYSERR_NOERROR
+		.else
+			mov eax, MMSYSERR_NODRIVER
+		.endif
+	.else
+		mov eax, MMSYSERR_INVALHANDLE
+	.endif
+@exit:
+	@strace <"waveOutGetVolume(", hwo, ", ", pVol, ")=", eax>
 	ret
 	align 4
 
