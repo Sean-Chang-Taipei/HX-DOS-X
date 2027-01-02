@@ -519,10 +519,18 @@ static void HX_STDCALL sw_draw_line(HX_D3D7_DEVICE *dev,
     }
 }
 
+HX_NO_SSE static void sw_yield_tick(void) {
+    static uint32_t g_sw_yield_ctr = 0u;
+    if ((++g_sw_yield_ctr & 3u) == 0u) {
+        (void)SwitchToThread();
+    }
+}
+
 static void HX_STDCALL sw_draw_tri(HX_D3D7_DEVICE *dev,
                                    const HX_D3D7_SVERT *v0,
                                    const HX_D3D7_SVERT *v1,
                                    const HX_D3D7_SVERT *v2) {
+    sw_yield_tick();
     uint32_t fill = dev->rs[HX_D3DRS_FILLMODE];
     if (fill == HX_D3DFILL_POINT) {
         sw_draw_point(dev, v0);

@@ -655,7 +655,7 @@ static HX_NO_SSE uint32_t nv11_3d_init_hwctx(NV11_PRIV *priv) {
     (void)nv11_emit3(NV10_3D_VERTEX_NOR_3F_X, 0u, 0u, 0x3F800000u);
     (void)nv11_emit4(NV10_3D_VERTEX_TX0_4F_S, 0u, 0u, 0u, 0x3F800000u);
     (void)nv11_emit4(NV10_3D_VERTEX_TX1_4F_S, 0u, 0u, 0u, 0x3F800000u);
-    (void)nv11_emit1(NV10_3D_VERTEX_FOG_1F, 0x3F800000u);
+    (void)nv11_emit1(NV10_3D_VERTEX_FOG_1F, 0u);
     (void)nv11_emit1(NV10_3D_EDGEFLAG_ENABLE, 1u);
 
     g_hx_d3d7_bridge.nv11_kickoff();
@@ -1465,8 +1465,10 @@ static inline void nv11_emit_vertex(const NV11_PRIV *priv, const HX_D3D7_SVERT *
                          nv11_f32_bits(hx_d3d_clampf(v->sb, 0.0f, 1.0f)));
     }
     if (priv->fog_active) {
-        /* sv->fog is already [0=full fog, 1=clear], matching NV10 FOG_ALPHA */
-        (void)nv11_emit1(NV10_3D_VERTEX_FOG_1F, nv11_f32_bits(hx_d3d_clampf(v->fog, 0.0f, 1.0f)));
+        /* NV10 FOG_COEFF={2,-1,0} computes FOG_ALPHA = clamp(1.0 - c, 0, 1),
+         * so pass c = 1.0 - v->fog to produce FOG_ALPHA = v->fog (1=clear, 0=fog). */
+        float fog_c = 1.0f - hx_d3d_clampf(v->fog, 0.0f, 1.0f);
+        (void)nv11_emit1(NV10_3D_VERTEX_FOG_1F, nv11_f32_bits(fog_c));
     }
     if (priv->tex0_active) {
         (void)nv11_emit4(NV10_3D_VERTEX_TX0_4F_S,

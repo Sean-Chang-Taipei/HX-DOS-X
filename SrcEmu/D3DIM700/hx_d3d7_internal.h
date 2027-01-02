@@ -16,6 +16,7 @@
 extern void *   HX_STDCALL VirtualAlloc(void *addr, uint32_t size, uint32_t type, uint32_t prot);
 extern HX_BOOL  HX_STDCALL VirtualFree(void *addr, uint32_t size, uint32_t type);
 extern uint32_t HX_STDCALL GetEnvironmentVariableA(const char *name, char *buf, uint32_t sz);
+extern HX_BOOL  HX_STDCALL SwitchToThread(void);
 
 /* ============================================================================
  * Freestanding Memory & Math Helpers (Strict Zero-SSE2 / Zero libm)

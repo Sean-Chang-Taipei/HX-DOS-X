@@ -17,7 +17,7 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features **de
 - [ ] **DirectX 7 SDK Sample Compatibility Harness (`oxiKKK/dx7sdk`)**:
   - Build lightweight fullscreen `640×480` wrappers around core sample callbacks (`App_InitDeviceObjects` / `App_FrameMove` / `App_Render`) without Win32 GUI/DialogBox/`d3dframe` bloat:
     - Priority 1 (core D3D7 ABI): `d3dim/tutorials/{triangle,zbuffer,texture,enumerate,drawprims}`
-    - Priority 2 (T&L / Dual-TMU / Blending): `d3dim/{vbuffer,lights,mtexture,lightmap,mipmap,filter,fireworks,flare,billboard,boids}`
+    - Priority 2 (T&L / Dual-TMU / Blending): `d3dim/{vbuffer,lights,mtexture,lightmap,mipmap,filter,fireworks,flare,billboard,boids}` (`boids` completed in [`tools/hx_dx7boids/dx7boids.c`](../tools/hx_dx7boids/dx7boids.c); `lights`/`mtexture`/`fireworks` patterns covered in [`tools/hx_demo3d/demo3d.c`](../tools/hx_demo3d/demo3d.c))
     - Priority 3 (after NV11 Stencil): `d3dim/{stencildepth,stencilmirror}` (plus geometry replacements for `.x`-dependent `shadowvol`/`shadowvol2`/`clipmirror`)
     - DirectDraw 2D: `ddraw/{ddex1..ddex5,donuts,ddoverlay,stretch,wormhole}`
 - [ ] **Optional D3D7 Extensions (as needed by target games/samples)**:

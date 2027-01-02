@@ -236,3 +236,37 @@ Reuses `DDDRAW.DLL`'s proven `PFIFO`/`PRAMIN` DMA pushbuffer ring and 64 MB VRAM
 
 - Visual note (`VID_20270102_090741.mp4`, `1024×768×32`): Static 6-feature scene and 60 Hz `DDFLIP_WAIT` rotating textured cube rendered cleanly with zero defects (transient tearing during the `147 FPS` `DDFLIP_NOVSYNC` loop is expected double-buffer racing against CRT scanout).
 
+---
+
+## 10. Verified Real-Hardware Phase 4D (`DEMO3D.EXE` Stability Gate) & DX7 SDK `boids` Adaptation *(Complete — Verified on Real PIII 500MHz Hardware)*
+
+### 10.1 `D3DIM700.DLL` Real-Hardware Concurrency & Fog Fixes
+1. **`DSOUND` Background Mixer Yield (`SrcEmu/D3DIM700/hx_d3d7_internal.h`, `hx_d3d7_v2.c`, `hx_d3d7_sw.c`)**:
+   - Added `SwitchToThread()` yields in Voodoo2 `v2_flip_hook()` (VSync spin loop + return) and SW-RGB `sw_yield_tick()` (every 4 triangles in `sw_draw_tri`) so the `DSOUND.DLL` mixer thread never starves during Voodoo2 VSync waits or software rasterization.
+2. **Voodoo2 `SST_FOG_ALPHA` Polarity & Specular Highlights (`SrcEmu/D3DIM700/hx_d3d7_v2.c`)**:
+   - Per `cvgdefs.h`, `SST_ENFOGGING | SST_FOG_ALPHA` blends `Afog * Cfog + (1 - Afog) * Color` using iterated vertex alpha (`255` = 100% fog, `0` = clear). Previously `v2_pack_sargb()` unconditionally packed `v->a = 1.0f`, flooding the `RUNBDV2` frame with `FOGCOLOR = 0x000A1428`.
+   - Fixed by caching `hw_fog` / `spec_en`, gating HW fog off when `ALPHABLENDENABLE` or `ALPHATESTENABLE` is set (preserving real vertex alpha), packing `1.0f - v->fog` when `hw_fog` is active, and adding `v->sr/sg/sb` when `SPECULARENABLE` is set.
+3. **NV11 Linear Vertex Fog Sign (`SrcEmu/D3DIM700/hx_d3d7_nv11.c`)**:
+   - Per Mesa `nv10_state_tnl.c` / `nv10_state_frag.c`, `FOG_COEFF = {2.0, -1.0, 0.0}` evaluates `FOG_ALPHA = clamp(1.0 - c, 0, 1)`. Previously `nv11_emit_vertex()` emitted DX7 `v->fog` (`1.0` = clear, `0.0` = full fog) directly, inverting fog on NV11.
+   - Fixed by emitting `c = 1.0f - hx_d3d_clampf(v->fog, 0.0f, 1.0f)` and defaulting `NV10_3D_VERTEX_FOG_1F` to `0.0f` in `nv11_3d_init_hwctx()`.
+
+### 10.2 `DEMO3D.EXE` (`tools/hx_demo3d/demo3d.c`) Fixed-Mode 20s 3D + GUS PCM/MIDI Soak
+
+| Log File | Backend / Mode | FPS (Frames) | Audio / Timing | HW Counters / Errors | Status |
+| :--- | :--- | :---: | :--- | :--- | :---: |
+| `D3D_V280.TXT` | Voodoo2 `800×600×16` PCM | **60.4 FPS** (1210, `max=16.69 ms`) | `BGM_BYTES=3,538,944` (100.3% 44.1 kHz) | `HOLES=0`, `trisOut=672,917` | **PASS** |
+| `D3D_NVMD.TXT` | NV11 `800×600×16` MIDI | **59.7 FPS** (1196) | `MIDI_EV=665`, `SFX_L=9 / SFX_E=9` | `PGRAPH_INTR=0x00000000` | **PASS** |
+| `D3D_NV10.TXT` | NV11 `1024×768×32` PCM | **50.2 FPS** (1006) | `BGM_BYTES=3,538,944` (100.3% 44.1 kHz) | `PGRAPH_INTR=0x00000000` | **PASS** |
+| `D3D_SW64.TXT` | SW-RGB `640×480×16` PCM (10s) | 1.6 FPS (17) | `BGM_BYTES=1,703,936` (~92%) | `FAULT=0` | **PASS** |
+
+### 10.3 `DX7BOIDS.EXE` (`tools/hx_dx7boids/dx7boids.c`) Standalone DX7 SDK `boids` Adaptation
+
+| Log File (Video) | Backend / Mode | FPS (Frames) | Triangles (`TRIS` / `trisOut`) | HW Counters / Errors | Status |
+| :--- | :--- | :---: | :--- | :--- | :---: |
+| `BOIDV280.TXT` (`VID_20270102_104629.mp4`) | Voodoo2 `800×600×16` | **60.4 FPS** (1210) | `3,291,200` / `1,547,476` | `HOLES=0`, `SWAPS=1,212` | **PASS** |
+| `BOIDNV64.TXT` (`VID_20270102_104551.mp4`) | NV11 `640×480×16` | **39.1 FPS** (785) | `2,135,200` / `892,978` | `PGRAPH_INTR=0x00000000` | **PASS** |
+| `BOIDNV10.TXT` | NV11 `1024×768×32` | **34.8 FPS** (698) | `1,898,560` / `811,976` | `PGRAPH_INTR=0x00000000` | **PASS** |
+| `BOIDSW64.TXT` (`VID_20270102_102412.mp4`) | SW-RGB `640×480×16` (10s) | 2.6 FPS (27) | `73,440` / `drawn=43,241` | `FAULT=0` | **PASS** |
+
+- **Verification Baseline**: `tests/verify_build.ps1` **177/177 PASS** (`22/22` zero-SSE2 C `.OBJ`s, 0 source-tree leftovers), `tests/run_qemu_smoke.ps1` **51/51 PASS**.
+

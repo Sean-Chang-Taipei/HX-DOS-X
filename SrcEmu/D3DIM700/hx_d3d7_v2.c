@@ -476,6 +476,8 @@ typedef struct v2_state {
     /* Cached render state */
     uint32_t  state_dirty;
     uint32_t  z_enable;
+    uint32_t  hw_fog;
+    uint32_t  spec_en;
     uint32_t  stage_active[2];
     uint32_t  cur_pmask;
     uint32_t  cur_vsize_dwords;
@@ -1188,9 +1190,12 @@ HX_NO_SSE static uint32_t HX_STDCALL v2_flip_hook(void *pPrimarySurf, uint32_t d
     if (!g_v2.hw_active || !g_v2.cmdfifo_en || g_v2.faulted || g_v2.in_flip_hook) return 0u;
     g_v2.in_flip_hook = 1u;
 
-    /* Avoid overflowing the 2-deep swap queue */
+    /* Avoid overflowing the 2-deep swap queue while yielding to DSOUND mixer */
     uint32_t spins = 0u;
     while (((v2_rd(V2_REG_STATUS) & SST_SWAPBUFPENDING_MASK) >> SST_SWAPBUFPENDING_SHIFT) >= 2u) {
+        if ((spins & 0x3FFu) == 0u) {
+            (void)SwitchToThread();
+        }
         if (++spins > 2000000u) break;
     }
 
@@ -1202,6 +1207,9 @@ HX_NO_SSE static uint32_t HX_STDCALL v2_flip_hook(void *pPrimarySurf, uint32_t d
     g_v2.swaps++;
     g_v2.state_dirty = 1u;
     g_v2.in_flip_hook = 0u;
+    if (sync != 0u) {
+        (void)SwitchToThread();
+    }
     return 1u;
 }
 
@@ -1814,8 +1822,14 @@ HX_NO_SSE static void v2_flush_state(HX_D3D7_DEVICE *dev) {
     }
     v2_pkt1_reg(V2_CHIP_BROADCAST, V2_REG_ALPHAMODE, am);
 
-    /* fogMode */
-    if (dev->rs[HX_D3DRS_FOGENABLE]) {
+    /* fogMode: SST_FOG_ALPHA uses iterated vertex alpha (0=clear, 255=full fog),
+     * so enable HW fog only when alpha blending and alpha test are disabled. */
+    uint32_t hw_fog = (dev->rs[HX_D3DRS_FOGENABLE] &&
+                       !dev->rs[HX_D3DRS_ALPHABLENDENABLE] &&
+                       !dev->rs[HX_D3DRS_ALPHATESTENABLE]) ? 1u : 0u;
+    g_v2.hw_fog  = hw_fog;
+    g_v2.spec_en = dev->rs[HX_D3DRS_SPECULARENABLE] ? 1u : 0u;
+    if (hw_fog) {
         v2_pkt1_reg(V2_CHIP_BROADCAST, V2_REG_FOGCOLOR, dev->rs[HX_D3DRS_FOGCOLOR] & 0xFFFFFFu);
         v2_pkt1_reg(V2_CHIP_BROADCAST, V2_REG_FOGMODE, SST_ENFOGGING | SST_FOG_ALPHA);
     } else {
@@ -1899,7 +1913,16 @@ static inline uint32_t v2_f32_clamp_bits(float v) {
 }
 
 static inline uint32_t v2_pack_sargb(const HX_D3D7_SVERT *v) {
-    return hx_d3d_pack_argb(v->a, v->r, v->g, v->b);
+    float r = v->r;
+    float g = v->g;
+    float b = v->b;
+    if (g_v2.spec_en) {
+        r += v->sr;
+        g += v->sg;
+        b += v->sb;
+    }
+    float a = g_v2.hw_fog ? (1.0f - hx_d3d_clampf(v->fog, 0.0f, 1.0f)) : v->a;
+    return hx_d3d_pack_argb(a, r, g, b);
 }
 
 static uint32_t HX_STDCALL v2_init_op(HX_D3D7_DEVICE *dev) {
