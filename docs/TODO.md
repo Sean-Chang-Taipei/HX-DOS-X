@@ -69,6 +69,8 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features prio
   - Explore USB keyboard/mouse/gamepad driver integration to complement legacy PS/2 input and `DINPUT.DLL` (`keybdimm`, `keybdbuf`, `mouseexc`, `mousenon`).
 - [ ] **Unified HX-DOS-X Hardware Init & Resource Arbitration**:
   - Design unified self-contained hardware initialization and IRQ/DMA/I/O arbitration inside HX-DOS-X (removing reliance on external vendor DOS utilities such as `ULTRINIT.EXE`) alongside USB HID bring-up.
+- [ ] **VS Code Extension (`HX-DOS-X SDK`)**:
+  - One-click VS Code extension bundling the open-source toolchain (`LLVM-MinGW`, `UASM64`, `JWlink`, `CMake`), `HXDEV` SDK headers & import libraries, DirectDraw/Direct3D 7 project templates, asset baking tasks (`SF2 → PAT`, `TTF → HXFNT1`), and QEMU/FreeDOS run tasks.
 
 ---
 
