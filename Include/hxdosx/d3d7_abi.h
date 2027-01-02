@@ -50,19 +50,8 @@
 #define HX_D3DENUMRET_OK                 1u
 
 /* ============================================================================
- * DX7 GUIDs (verified against ddraw.h & d3d.h)
+ * DX7 GUIDs (verified against ddraw.h & d3d.h; hx_guid_t comes from types.h)
  * ============================================================================ */
-#ifndef HX_GUID_T_DEFINED
-#define HX_GUID_T_DEFINED
-typedef struct hx_guid {
-    uint32_t Data1;
-    uint16_t Data2;
-    uint16_t Data3;
-    uint8_t  Data4[8];
-} hx_guid_t;
-_Static_assert(sizeof(hx_guid_t) == 16, "hx_guid_t must be 16 bytes");
-#endif
-
 static const hx_guid_t HX_IID_IUnknown = {
     0x00000000u, 0x0000u, 0x0000u, {0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}
 };
@@ -244,6 +233,13 @@ _Static_assert(sizeof(HX_DDSURFACEDESC2) == 124, "HX_DDSURFACEDESC2 must be 124 
 #define HX_D3DRS_ZBIAS                47u
 #define HX_D3DRS_RANGEFOGENABLE       48u
 #define HX_D3DRS_STENCILENABLE        52u
+#define HX_D3DRS_STENCILFAIL          53u
+#define HX_D3DRS_STENCILZFAIL         54u
+#define HX_D3DRS_STENCILPASS          55u
+#define HX_D3DRS_STENCILFUNC          56u
+#define HX_D3DRS_STENCILREF           57u
+#define HX_D3DRS_STENCILMASK          58u
+#define HX_D3DRS_STENCILWRITEMASK     59u
 #define HX_D3DRS_TEXTUREFACTOR        60u
 #define HX_D3DRS_CLIPPING             136u
 #define HX_D3DRS_LIGHTING             137u
@@ -281,6 +277,29 @@ _Static_assert(sizeof(HX_DDSURFACEDESC2) == 124, "HX_DDSURFACEDESC2 must be 124 
 #define HX_D3DCMP_NOTEQUAL        6u
 #define HX_D3DCMP_GREATEREQUAL    7u
 #define HX_D3DCMP_ALWAYS          8u
+
+#define HX_D3DSTENCILOP_KEEP      1u
+#define HX_D3DSTENCILOP_ZERO      2u
+#define HX_D3DSTENCILOP_REPLACE   3u
+#define HX_D3DSTENCILOP_INCRSAT   4u
+#define HX_D3DSTENCILOP_DECRSAT   5u
+#define HX_D3DSTENCILOP_INVERT    6u
+#define HX_D3DSTENCILOP_INCR      7u
+#define HX_D3DSTENCILOP_DECR      8u
+
+#define HX_D3DSTENCILCAPS_KEEP    0x00000001u
+#define HX_D3DSTENCILCAPS_ZERO    0x00000002u
+#define HX_D3DSTENCILCAPS_REPLACE 0x00000004u
+#define HX_D3DSTENCILCAPS_INCRSAT 0x00000008u
+#define HX_D3DSTENCILCAPS_DECRSAT 0x00000010u
+#define HX_D3DSTENCILCAPS_INVERT  0x00000020u
+#define HX_D3DSTENCILCAPS_INCR    0x00000040u
+#define HX_D3DSTENCILCAPS_DECR    0x00000080u
+#define HX_D3DSTENCILCAPS_ALL     0x000000FFu
+
+#define HX_D3DSBT_ALL             1u
+#define HX_D3DSBT_PIXELSTATE      2u
+#define HX_D3DSBT_VERTEXSTATE     3u
 
 #define HX_D3DBLEND_ZERO          1u
 #define HX_D3DBLEND_ONE           2u

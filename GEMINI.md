@@ -29,3 +29,11 @@
    - C 模組必須透過 [`cmake/HxMixedBuild.cmake`](cmake/HxMixedBuild.cmake) 的 `hx_add_c_objects` 編譯（強制 `-ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -mstackrealign`），不得依賴 CRT 或 `libgcc`（64 位元除法請用 `hx_udiv64_32`）。
 3. **中斷安全（IRQ-Safe）路徑**
    - 可能於中斷期間或 SSE 初始化前呼叫的 C 函式（如 timer callback、PIT 校正），必須加上 `HX_NO_SSE`（`__attribute__((target("no-sse")))`）。
+
+## 5. 類比 VGA 顯示介面與 60Hz VSync 鐵則
+1. **硬體加速展示預設一律鎖定 60Hz VSync（`DDFLIP_WAIT`）**
+   - 實機透過類比 VGA 60Hz（16.6 ms/幀）輸出，NV11／Voodoo2 雙緩衝切頁皆需等待 VBlank 才生效。
+   - 所有硬體加速（NV11 / Voodoo2）的互動展示、遊戲與實機驗證程式，**預設一律使用 `DDFLIP_WAIT`**，嚴禁預設使用 `DDFLIP_NOVSYNC`（否則 200+ FPS 會在掃描途中覆寫前景緩衝區，產生橫向撕裂與半透明斷層）。
+   - `DDFLIP_NOVSYNC` 僅限於明確傳入 `--novsync` 的極限效能 benchmark，或低於 60Hz 且由音訊/影音時脈嚴格節流的播放器。
+2. **模式切換穩定等待與單一固定模式**
+   - 類比 VGA 螢幕切換解析度需要約 1.5–3.5 秒重新同步；展示與測試程式應支援 `--settle <ms>` 讓靜態驗證畫面在螢幕亮起後仍可辨識，並避免在單次執行中反覆切換顯示模式。

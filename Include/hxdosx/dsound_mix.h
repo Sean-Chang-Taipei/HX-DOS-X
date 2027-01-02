@@ -6,15 +6,6 @@
 #include "audio_hal.h"
 
 /* Exact Win32 / DirectSound 7 structures (zero CRT / Windows SDK dependency) */
-typedef struct hx_guid {
-    uint32_t Data1;
-    uint16_t Data2;
-    uint16_t Data3;
-    uint8_t  Data4[8];
-} hx_guid_t;
-
-_Static_assert(sizeof(hx_guid_t) == 16, "hx_guid_t must be 16 bytes");
-
 typedef struct hx_dscaps {
     uint32_t dwSize;
     uint32_t dwFlags;

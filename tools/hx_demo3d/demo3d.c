@@ -27,7 +27,6 @@
 #include "hxdosx/types.h"
 #include "hxdosx/x86_io.h"
 #include "hxdosx/dsound_mix.h"
-#define HX_GUID_T_DEFINED 1
 #include "hxdosx/d3d7_abi.h"
 
 /* --------------------------------------------------------------------------

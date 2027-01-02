@@ -49,6 +49,15 @@ typedef union hx_large_integer {
 
 _Static_assert(sizeof(HX_LARGE_INTEGER) == 8, "HX_LARGE_INTEGER must be 8 bytes");
 
+typedef struct hx_guid {
+    uint32_t Data1;
+    uint16_t Data2;
+    uint16_t Data3;
+    uint8_t  Data4[8];
+} hx_guid_t;
+
+_Static_assert(sizeof(hx_guid_t) == 16, "hx_guid_t must be 16 bytes");
+
 /* ABI, section, and compiler-barrier macros. */
 #define HX_STDCALL       __attribute__((stdcall))
 #define HX_CDECL         __attribute__((cdecl))

@@ -231,6 +231,26 @@ static inline uint32_t blend_factor(uint32_t mode, uint32_t sc, uint32_t sa, uin
     }
 }
 
+static inline uint8_t apply_stencil_op(uint32_t op, uint8_t cur, uint8_t ref) {
+    switch (op) {
+        case HX_D3DSTENCILOP_ZERO:    return 0u;
+        case HX_D3DSTENCILOP_REPLACE: return ref;
+        case HX_D3DSTENCILOP_INCRSAT: return (cur < 255u) ? (uint8_t)(cur + 1u) : 255u;
+        case HX_D3DSTENCILOP_DECRSAT: return (cur > 0u)   ? (uint8_t)(cur - 1u) : 0u;
+        case HX_D3DSTENCILOP_INVERT:  return (uint8_t)(~cur);
+        case HX_D3DSTENCILOP_INCR:    return (uint8_t)(cur + 1u);
+        case HX_D3DSTENCILOP_DECR:    return (uint8_t)(cur - 1u);
+        case HX_D3DSTENCILOP_KEEP:
+        default:                      return cur;
+    }
+}
+
+static inline void write_stencil_masked(uint32_t *zp, uint8_t new_s, uint8_t wmask) {
+    uint8_t cur = (uint8_t)((*zp) >> 24);
+    uint8_t res = (uint8_t)((cur & (uint8_t)(~wmask)) | (new_s & wmask));
+    *zp = (*zp & 0x00FFFFFFu) | ((uint32_t)res << 24);
+}
+
 static inline void write_pixel(HX_D3D7_DEVICE *dev, int32_t x, int32_t y,
                                uint32_t r, uint32_t g, uint32_t b, uint32_t a,
                                float z) {
@@ -245,6 +265,25 @@ static inline void write_pixel(HX_D3D7_DEVICE *dev, int32_t x, int32_t y,
         uint32_t aref = dev->rs[HX_D3DRS_ALPHAREF] & 0xFFu;
         if (!cmp_u32(dev->rs[HX_D3DRS_ALPHAFUNC], a, aref)) {
             dev->stats.pixels_afail++;
+            return;
+        }
+    }
+
+    /* Stencil test (32-bit Z24S8 only; DX7 order: (ref & mask) <func> (buf & mask)) */
+    uint32_t has_sten = (dev->rs[HX_D3DRS_STENCILENABLE] != 0u &&
+                         dev->rt.zb_bits && dev->rt.zb_bpp == 32u) ? 1u : 0u;
+    uint32_t *zp32 = HX_NULL;
+    uint8_t sbuf = 0u, sref = 0u, swmask = 0xFFu;
+    if (has_sten) {
+        zp32   = (uint32_t *)(dev->rt.zb_bits + y * dev->rt.zb_pitch) + x;
+        sbuf   = (uint8_t)((*zp32) >> 24);
+        sref   = (uint8_t)(dev->rs[HX_D3DRS_STENCILREF] & 0xFFu);
+        uint32_t smask = dev->rs[HX_D3DRS_STENCILMASK] & 0xFFu;
+        swmask = (uint8_t)(dev->rs[HX_D3DRS_STENCILWRITEMASK] & 0xFFu);
+        if (!cmp_u32(dev->rs[HX_D3DRS_STENCILFUNC], (uint32_t)sref & smask, (uint32_t)sbuf & smask)) {
+            uint8_t ns = apply_stencil_op(dev->rs[HX_D3DRS_STENCILFAIL], sbuf, sref);
+            write_stencil_masked(zp32, ns, swmask);
+            dev->stats.pixels_zfail++;
             return;
         }
     }
@@ -266,10 +305,19 @@ static inline void write_pixel(HX_D3D7_DEVICE *dev, int32_t x, int32_t y,
             if (z_val > 0x00FFFFFFu) z_val = 0x00FFFFFFu;
             uint32_t *zp = (uint32_t *)(dev->rt.zb_bits + y * dev->rt.zb_pitch) + x;
             if (!cmp_u32(dev->rs[HX_D3DRS_ZFUNC], z_val, (*zp) & 0x00FFFFFFu)) {
+                if (has_sten) {
+                    uint8_t ns = apply_stencil_op(dev->rs[HX_D3DRS_STENCILZFAIL], sbuf, sref);
+                    write_stencil_masked(zp32, ns, swmask);
+                }
                 dev->stats.pixels_zfail++;
                 return;
             }
         }
+    }
+
+    if (has_sten) {
+        uint8_t ns = apply_stencil_op(dev->rs[HX_D3DRS_STENCILPASS], sbuf, sref);
+        write_stencil_masked(zp32, ns, swmask);
     }
 
     if (!dev->rt.rt_bits) return;
@@ -424,7 +472,6 @@ static uint32_t HX_STDCALL sw_clear(HX_D3D7_DEVICE *dev,
                                     HX_D3DCOLOR color,
                                     float z,
                                     uint32_t stencil) {
-    (void)stencil;
     HX_D3DRECT full;
     full.x1 = (int32_t)dev->vp.dwX;
     full.y1 = (int32_t)dev->vp.dwY;
@@ -442,6 +489,9 @@ static uint32_t HX_STDCALL sw_clear(HX_D3D7_DEVICE *dev,
     uint16_t z16 = (uint16_t)(zc * 65535.0f + 0.5f);
     uint32_t z24 = (uint32_t)(zc * 16777215.0f);
     if (z24 > 0x00FFFFFFu) z24 = 0x00FFFFFFu;
+    uint32_t s8  = (stencil & 0xFFu) << 24;
+    uint32_t clr_z = (flags & HX_D3DCLEAR_ZBUFFER) ? 1u : 0u;
+    uint32_t clr_s = (flags & HX_D3DCLEAR_STENCIL) ? 1u : 0u;
 
     for (uint32_t i = 0u; i < n; i++) {
         int32_t x1 = hx_d3d_clampi(list[i].x1, 0, (int32_t)dev->rt.width);
@@ -463,15 +513,24 @@ static uint32_t HX_STDCALL sw_clear(HX_D3D7_DEVICE *dev,
             }
         }
 
-        if ((flags & HX_D3DCLEAR_ZBUFFER) && dev->rt.zb_bits) {
+        if ((clr_z || clr_s) && dev->rt.zb_bits) {
             for (int32_t y = y1; y < y2; y++) {
                 uint8_t *row = dev->rt.zb_bits + y * dev->rt.zb_pitch;
                 if (dev->rt.zb_bpp == 16u) {
-                    uint16_t *p = (uint16_t *)row;
-                    for (int32_t x = x1; x < x2; x++) p[x] = z16;
+                    if (clr_z) {
+                        uint16_t *p = (uint16_t *)row;
+                        for (int32_t x = x1; x < x2; x++) p[x] = z16;
+                    }
                 } else if (dev->rt.zb_bpp == 32u) {
                     uint32_t *p = (uint32_t *)row;
-                    for (int32_t x = x1; x < x2; x++) p[x] = (p[x] & 0xFF000000u) | (z24 & 0x00FFFFFFu);
+                    if (clr_z && clr_s) {
+                        uint32_t zs = s8 | (z24 & 0x00FFFFFFu);
+                        for (int32_t x = x1; x < x2; x++) p[x] = zs;
+                    } else if (clr_z) {
+                        for (int32_t x = x1; x < x2; x++) p[x] = (p[x] & 0xFF000000u) | (z24 & 0x00FFFFFFu);
+                    } else {
+                        for (int32_t x = x1; x < x2; x++) p[x] = (p[x] & 0x00FFFFFFu) | s8;
+                    }
                 }
             }
         }

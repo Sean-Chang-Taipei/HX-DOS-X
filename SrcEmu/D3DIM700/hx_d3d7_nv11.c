@@ -401,6 +401,7 @@ void hx_d3d7_nv11_fill_devdesc7(HX_D3DDEVICEDESC7 *d, uint32_t as_tnl) {
     d->dwMaxTextureRepeat       = 2048u;
     d->dwMaxTextureAspectRatio  = 2048u;
     d->dwMaxAnisotropy          = 1u;
+    d->dwStencilCaps            = HX_D3DSTENCILCAPS_ALL;
     d->dwFVFCaps                = 2u;
     d->dwTextureOpCaps          = HX_D3DTEXOPCAPS_SELECTARG1 | HX_D3DTEXOPCAPS_SELECTARG2 |
                                   HX_D3DTEXOPCAPS_MODULATE | HX_D3DTEXOPCAPS_MODULATE2X |
@@ -534,6 +535,20 @@ static uint32_t nv11_map_wrap(uint32_t addr) {
         case HX_D3DTADDRESS_CLAMP:  return 3u; /* CLAMP_TO_EDGE */
         case HX_D3DTADDRESS_BORDER: return 4u; /* CLAMP_TO_BORDER */
         default:                    return 1u; /* REPEAT */
+    }
+}
+
+static uint32_t nv11_map_stencil_op(uint32_t op) {
+    switch (op) {
+        case HX_D3DSTENCILOP_ZERO:    return 0x0000u; /* GL_ZERO */
+        case HX_D3DSTENCILOP_REPLACE: return 0x1E01u; /* GL_REPLACE */
+        case HX_D3DSTENCILOP_INCRSAT: return 0x1E02u; /* GL_INCR */
+        case HX_D3DSTENCILOP_DECRSAT: return 0x1E03u; /* GL_DECR */
+        case HX_D3DSTENCILOP_INVERT:  return 0x150Au; /* GL_INVERT */
+        case HX_D3DSTENCILOP_INCR:    return 0x8507u; /* GL_INCR_WRAP_EXT */
+        case HX_D3DSTENCILOP_DECR:    return 0x8508u; /* GL_DECR_WRAP_EXT */
+        case HX_D3DSTENCILOP_KEEP:
+        default:                      return 0x1E00u; /* GL_KEEP */
     }
 }
 
@@ -1200,9 +1215,23 @@ static void nv11_flush_state(HX_D3D7_DEVICE *dev, NV11_PRIV *priv) {
     }
     (void)nv11_emit2(NV10_3D_RC_FINAL0, final0, final1);
 
-    /* Color mask & stencil (always restored after any Z-only/stencil Clear) */
+    /* Color mask & hardware 8-bit stencil (Z24S8 in 32bpp mode only) */
     (void)nv11_emit1(NV10_3D_COLOR_MASK, 0x01010101u);
-    (void)nv11_emit1(NV10_3D_STENCIL_ENABLE, 0u);
+    if (dev->rs[HX_D3DRS_STENCILENABLE] != 0u && priv->z_bpp == 32u) {
+        (void)nv11_emit1(NV10_3D_STENCIL_ENABLE, 1u);
+        (void)nv11_emit1(NV10_3D_STENCIL_MASK, dev->rs[HX_D3DRS_STENCILWRITEMASK] & 0xFFu);
+        (void)nv11_emit3(NV10_3D_STENCIL_FUNC_FUNC,
+                         nv11_map_cmp(dev->rs[HX_D3DRS_STENCILFUNC]),
+                         dev->rs[HX_D3DRS_STENCILREF] & 0xFFu,
+                         dev->rs[HX_D3DRS_STENCILMASK] & 0xFFu);
+        (void)nv11_emit3(NV10_3D_STENCIL_OP_FAIL,
+                         nv11_map_stencil_op(dev->rs[HX_D3DRS_STENCILFAIL]),
+                         nv11_map_stencil_op(dev->rs[HX_D3DRS_STENCILZFAIL]),
+                         nv11_map_stencil_op(dev->rs[HX_D3DRS_STENCILPASS]));
+    } else {
+        (void)nv11_emit1(NV10_3D_STENCIL_ENABLE, 0u);
+        (void)nv11_emit1(NV10_3D_STENCIL_MASK, 0x00u);
+    }
 
     /* Depth test / write / func */
     uint32_t z_en = (dev->rs[HX_D3DRS_ZENABLE] != HX_D3DZB_FALSE) ? 1u : 0u;
@@ -1389,6 +1418,7 @@ static uint32_t HX_STDCALL nv11_be_clear(HX_D3D7_DEVICE *dev, uint32_t count, co
         (void)nv11_emit3(NV10_3D_STENCIL_OP_FAIL, 0x1E01u, 0x1E01u, 0x1E01u);
     } else {
         (void)nv11_emit1(NV10_3D_STENCIL_ENABLE, 0u);
+        (void)nv11_emit1(NV10_3D_STENCIL_MASK, 0x00u);
     }
 
     float inv255 = 1.0f / 255.0f;

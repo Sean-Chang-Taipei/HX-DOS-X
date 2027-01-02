@@ -36,20 +36,23 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features prio
 
 ## 3. Direct3D 7 (`D3DIM700.DLL`)
 
-- [ ] **Hardware 8-bit Stencil Buffer (`Z24S8`)**:
-  - Enable single-sided DX7 Stencil ops (`STENCILFUNC`, `STENCILREF`, `STENCILMASK`, `STENCILWRITEMASK`, `STENCILFAIL`/`STENCILZFAIL`/`STENCILPASS`) on **GeForce2 MX (`NV11` Celsius)** in **32bpp + `Z24S8`** mode (`NV11` requires 32-bit color to pair with `Z24S8`; 16bpp only supports `Z16`).
-  - Add matching `Z24S8` stencil test/write logic to the SW-SSE1 reference rasterizer ([`SrcEmu/D3DIM700/hx_d3d7_sw.c`](../SrcEmu/D3DIM700/hx_d3d7_sw.c)) so CRC32 gold-reference parity covers stencil.
+- [x] **Hardware 8-bit Stencil Buffer (`Z24S8`)** *(Complete — Verified in QEMU 66/66 & Real-HW Pentium III 500MHz + NV11)*:
+  - Enabled all 8 DX7 Stencil ops (`KEEP`/`ZERO`/`REPLACE`/`INCRSAT`/`DECRSAT`/`INVERT`/`INCR`/`DECR` wrap `0x8507`/`0x8508`), `STENCILFUNC`, `STENCILREF`, `STENCILMASK`, `STENCILWRITEMASK`, and `STENCILFAIL`/`STENCILZFAIL`/`STENCILPASS` on **GeForce2 MX (`NV11` Celsius)** in **32bpp + `Z24S8`** mode (16bpp `Z16` keeps stencil disabled to prevent traps).
+  - Added matching `Z24S8` stencil test/write and independent Z/S `Clear()` logic to SW-SSE1 reference rasterizer ([`SrcEmu/D3DIM700/hx_d3d7_sw.c`](../SrcEmu/D3DIM700/hx_d3d7_sw.c)).
+  - Added freestanding verifier & 3D `stencilmirror` showcase [`tools/hx_stencil/stencil.c`](../tools/hx_stencil/stencil.c) (`STENCIL.EXE`, `DDFLIP_WAIT` 60Hz VSync locked).
+  - Real-HW verified (`VID_20270102_183534.mp4`): `MEAN_DIFF=0`, `NONBG_MATCH=99%`, `PGRAPH_INTR=0x00000000`, `END_INTR=0x00000000`, **`STENCIL_NV11_PARITY=PASS`**, `FPS_X10=599` (59.9 FPS VSync; 209.9 FPS uncapped); QEMU `M4A_STENCIL=PASS`.
   - Note: 3dfx Voodoo2 (`SST-2`) natively lacks hardware stencil (16bpp color + 16bpp Z/W only).
-- [ ] **Unify `hx_guid_t` Definition**:
-  - Move `struct hx_guid` / `hx_guid_t` (`_Static_assert == 16`) into [`Include/hxdosx/types.h`](../Include/hxdosx/types.h) and remove the temporary `HX_GUID_T_DEFINED` guard from [`Include/hxdosx/d3d7_abi.h`](../Include/hxdosx/d3d7_abi.h) and duplicate definition from [`Include/hxdosx/dsound_mix.h`](../Include/hxdosx/dsound_mix.h).
+- [x] **Unify `hx_guid_t` Definition** *(Complete — Clean Full Rebuild & Verified in QEMU 66/66)*:
+  - Moved `struct hx_guid` / `hx_guid_t` (`_Static_assert == 16`) into [`Include/hxdosx/types.h`](../Include/hxdosx/types.h) and removed duplicate definitions / temporary `HX_GUID_T_DEFINED` guard from [`Include/hxdosx/d3d7_abi.h`](../Include/hxdosx/d3d7_abi.h), [`Include/hxdosx/dsound_mix.h`](../Include/hxdosx/dsound_mix.h), and [`tools/hx_demo3d/demo3d.c`](../tools/hx_demo3d/demo3d.c).
 - [ ] **DirectX 7 SDK Sample Compatibility Harness (`oxiKKK/dx7sdk`)**:
   - Build lightweight fullscreen `640×480` wrappers around core sample callbacks (`App_InitDeviceObjects` / `App_FrameMove` / `App_Render`) without Win32 GUI/DialogBox/`d3dframe` bloat:
     - Priority 1 (core D3D7 ABI): `d3dim/tutorials/{triangle,zbuffer,texture,enumerate,drawprims}`
     - Priority 2 (T&L / Dual-TMU / Blending): `d3dim/{vbuffer,lights,mtexture,lightmap,mipmap,filter,fireworks,flare,billboard,boids}` (`boids` completed in [`tools/hx_dx7boids/dx7boids.c`](../tools/hx_dx7boids/dx7boids.c); `lights`/`mtexture`/`fireworks` patterns covered in [`tools/hx_demo3d/demo3d.c`](../tools/hx_demo3d/demo3d.c))
     - Priority 3 (after NV11 Stencil): `d3dim/{stencildepth,stencilmirror}` (plus geometry replacements for `.x`-dependent `shadowvol`/`shadowvol2`/`clipmirror`)
     - DirectDraw 2D: `ddraw/{ddex1..ddex5,donuts,ddoverlay,stretch,wormhole}`
+- [x] **`StateBlock` Support** *(Complete — Verified in QEMU 66/66 & Real-HW `STENCIL.EXE` PASS)*:
+  - Implemented `BeginStateBlock` / `EndStateBlock` / `CreateStateBlock` (`ALL` / `PIXELSTATE` / `VERTEXSTATE`) / `ApplyStateBlock` / `CaptureStateBlock` / `DeleteStateBlock` in [`SrcEmu/D3DIM700/hx_d3d7_com.c`](../SrcEmu/D3DIM700/hx_d3d7_com.c) (32 lazily-allocated slots, proper texture `AddRef`/`Release`; QEMU `M4A_STATEBLOCK=PASS`).
 - [ ] **Optional D3D7 Extensions (as needed by target games/samples)**:
-  - `StateBlock` (`BeginStateBlock` / `EndStateBlock` / `ApplyStateBlock`).
   - S3TC / DXT1–DXT5 compressed texture decoding/support.
   - Cubic Environment Map (for NV11 `envcube` / `spheremap`).
   - Mipmap auto-LOD selection.

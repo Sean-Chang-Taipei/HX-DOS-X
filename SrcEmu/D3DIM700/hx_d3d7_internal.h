@@ -119,6 +119,29 @@ static inline uint32_t hx_d3d_fvf_stride(uint32_t fvf) {
 #define HX_D3D7_MAX_STAGES     2u
 #define HX_D3D7_MAX_CLIP_VERTS 16u
 #define HX_D3D7_BATCH_VERTS    1024u
+#define HX_D3D7_MAX_STATEBLOCKS 32u
+
+typedef struct hx_d3d7_stateblock {
+    uint32_t        used;
+    uint32_t        rs_mask[5]; /* 5*32 = 160 >= HX_D3DRS_MAX */
+    uint32_t        rs[HX_D3DRS_MAX];
+    uint32_t        tss_mask[HX_D3D7_MAX_STAGES]; /* 32 >= HX_D3DTSS_MAX */
+    uint32_t        tss[HX_D3D7_MAX_STAGES][HX_D3DTSS_MAX];
+    uint32_t        tex_mask;
+    HX_DDS7        *textures[HX_D3D7_MAX_STAGES];
+    uint32_t        xform_mask; /* bit0=world, bit1=view, bit2=proj */
+    HX_D3DMATRIX    mat_world;
+    HX_D3DMATRIX    mat_view;
+    HX_D3DMATRIX    mat_proj;
+    uint32_t        has_vp;
+    HX_D3DVIEWPORT7 vp;
+    uint32_t        has_mat;
+    HX_D3DMATERIAL7 material;
+    uint32_t        light_mask;
+    HX_D3DLIGHT7    lights[HX_D3D7_MAX_LIGHTS];
+    uint32_t        light_en_mask;
+    uint32_t        light_enabled[HX_D3D7_MAX_LIGHTS];
+} HX_D3D7_STATEBLOCK;
 
 /* Clip-space vertex emitted by T&L stage */
 typedef struct hx_d3d7_cvert {
@@ -258,6 +281,10 @@ struct hx_d3d7_device {
     /* Reusable scratch buffer (VirtualAlloc'd once per device) */
     HX_D3D7_CVERT             *cvert_buf;
     uint32_t                   cvert_cap;
+
+    /* StateBlock table (lazily VirtualAlloc'd on first use) */
+    HX_D3D7_STATEBLOCK        *stateblocks;
+    uint32_t                   recording_sb; /* 0 = idle, 1..MAX_STATEBLOCKS */
 };
 
 /* ============================================================================
