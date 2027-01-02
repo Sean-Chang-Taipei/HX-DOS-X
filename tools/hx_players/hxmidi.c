@@ -1,10 +1,10 @@
 /*
  * HXMIDI.EXE - Freestanding Real-Hardware SMF .MID CLI Player for HX-DOS-X
  *
- * Drives WINMM.DLL midiOut -> SB16.DLL GF1 Wavetable GM / MT-32 / CM-32L / UART.
+ * Drives WINMM.DLL midiOut -> SB16.DLL MPU-401 (SCB-55) / GF1 Wavetable GM / MT-32 / UART.
  *
  * Usage:
- *   HXMIDI [--gm | --mt32 | --auto | --ext] [--seconds N] <file.mid>
+ *   HXMIDI [--gm | --mt32 | --auto | --ext | --mpu | --sb16] [--gs] [--seconds N] <file.mid>
  */
 
 #include "hxdosx/types.h"
@@ -196,6 +196,16 @@ static void send_sysex_sync(void *hmo, const uint8_t *data, uint32_t len) {
         }
     }
     (void)midiOutUnprepareHeader(hmo, &mh, sizeof(mh));
+    /* Give external GS/GM/MT-32 modules (e.g. Roland SCB-55) time to finish reset */
+    if ((len >= 6u && data[0] == 0xF0u && data[1] == 0x7Eu && data[2] == 0x7Fu &&
+         data[3] == 0x09u && data[4] == 0x01u) ||
+        (len >= 11u && data[0] == 0xF0u && data[1] == 0x41u && data[3] == 0x42u &&
+         data[4] == 0x12u && data[5] == 0x40u && data[6] == 0x00u && data[7] == 0x7Fu &&
+         data[8] == 0x00u) ||
+        (len >= 10u && data[0] == 0xF0u && data[1] == 0x41u && data[3] == 0x16u &&
+         data[4] == 0x12u && data[5] == 0x7Fu && data[6] == 0x00u && data[7] == 0x00u)) {
+        Sleep(50u);
+    }
 }
 
 static int32_t poll_key(void) {
@@ -223,6 +233,8 @@ void HX_STDCALL main(void) {
     char tok[160], mid_path[160];
     mid_path[0] = '\0';
     const char *force_mode = HX_NULL;
+    const char *force_audio = HX_NULL;
+    uint32_t send_gs_reset = 0u;
     uint32_t max_seconds = 0u;
 
     (void)next_arg(&cmd, tok, sizeof(tok));
@@ -231,6 +243,9 @@ void HX_STDCALL main(void) {
         else if (c_strieq(tok, "--mt32")) force_mode = "mt32";
         else if (c_strieq(tok, "--auto")) force_mode = "auto";
         else if (c_strieq(tok, "--ext"))  force_mode = "ext";
+        else if (c_strieq(tok, "--mpu"))  force_mode = "mpu";
+        else if (c_strieq(tok, "--sb16")) { force_audio = "sb16"; force_mode = "mpu"; }
+        else if (c_strieq(tok, "--gs"))   send_gs_reset = 1u;
         else if (c_strieq(tok, "--seconds") || c_strieq(tok, "-s")) {
             if (next_arg(&cmd, tok, sizeof(tok))) max_seconds = parse_u32(tok);
         } else {
@@ -242,13 +257,18 @@ void HX_STDCALL main(void) {
 
     puts_c("=== HXMIDI (HX-DOS-X Real-Hardware MIDI Player) ===\r\n");
     if (mid_path[0] == '\0') {
-        puts_c("Usage: HXMIDI [--gm|--mt32|--auto|--ext] [--seconds N] <file.mid>\r\n");
+        puts_c("Usage: HXMIDI [--gm|--mt32|--auto|--ext|--mpu|--sb16] [--gs] [--seconds N] <file.mid>\r\n");
         ExitProcess(1u);
+    }
+    if (force_audio) {
+        (void)SetEnvironmentVariableA("HX_AUDIO", force_audio);
     }
     if (force_mode) {
         (void)SetEnvironmentVariableA("HX_MIDI", force_mode);
     }
 
+    print_env("BLASTER");
+    print_env("HX_AUDIO");
     print_env("ULTRASND");
     print_env("ULTRADIR");
     print_env("HX_MIDI");
@@ -321,6 +341,15 @@ void HX_STDCALL main(void) {
     if (midiOutOpen(&hmo, 0u, 0u, 0u, 0u) != 0u || !hmo) {
         puts_c("ERROR: midiOutOpen failed.\r\n");
         ExitProcess(1u);
+    }
+
+    if (send_gs_reset) {
+        static const uint8_t gm_on[]  = { 0xF0u, 0x7Eu, 0x7Fu, 0x09u, 0x01u, 0xF7u };
+        static const uint8_t gs_rst[] = { 0xF0u, 0x41u, 0x10u, 0x42u, 0x12u, 0x40u, 0x00u, 0x7Fu, 0x00u, 0x41u, 0xF7u };
+        send_sysex_sync(hmo, gm_on, sizeof(gm_on));
+        Sleep(10u);
+        send_sysex_sync(hmo, gs_rst, sizeof(gs_rst));
+        Sleep(10u);
     }
 
     uint32_t tempo_us = 500000u; /* 120 BPM */

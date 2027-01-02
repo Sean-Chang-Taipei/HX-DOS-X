@@ -2,7 +2,7 @@
 
 Consolidated backlog of enhancements, compatibility fixes, and SDK features prioritized after completing core Milestones (0–4).
 
-> Target platform invariant: Intel Pentium III 500MHz Katmai (**MMX + SSE1 only, ZERO SSE2**), 384MB SDRAM, GeForce2 MX 64MB AGP (`NV11`), 3dfx Voodoo2 12MB (`SST-2`), Gravis Ultrasound MAX (GF1 / CS4231).
+> Target platform invariant: Intel Pentium III 500MHz Katmai (**MMX + SSE1 only, ZERO SSE2**), 384MB SDRAM, GeForce2 MX 64MB AGP (`NV11`), 3dfx Voodoo2 12MB (`SST-2`), Creative Sound Blaster 16 (`CT2230`, `DSP v4.13`, `IRQ 5`) + Roland `SCB-55` (SC-55mkII WaveBlaster, `MPU-401 0x330`), Gravis UltraSound Extreme (GF1 / ESS ES1688, `IRQ 7`; plus GUS MAX CS4231A support).
 > Default MIDI SoundFont: **GeneralUser GS v1.471** (Permissive License v2.0; user-supplied/baked externally via `bake_sf2_pat.cpp`, never commit `.SF2`/`.PAT` assets).
 
 ---
@@ -63,10 +63,12 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features prio
 
 ---
 
-## 4. USB HID Input & `DINPUT.DLL`
+## 4. USB HID Input, Unified Hardware Init & `DINPUT.DLL`
 
 - [ ] **USB HID Input & `DINPUT.DLL` Enhancements**:
   - Explore USB keyboard/mouse/gamepad driver integration to complement legacy PS/2 input and `DINPUT.DLL` (`keybdimm`, `keybdbuf`, `mouseexc`, `mousenon`).
+- [ ] **Unified HX-DOS-X Hardware Init & Resource Arbitration**:
+  - Design unified self-contained hardware initialization and IRQ/DMA/I/O arbitration inside HX-DOS-X (removing reliance on external vendor DOS utilities such as `ULTRINIT.EXE`) alongside USB HID bring-up.
 
 ---
 
@@ -83,6 +85,11 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features prio
   - Built zero-dependency C++17 `.SF2` → GUS 8.3 `.PAT` baker [`tools/bake_sf2_pat/bake_sf2_pat.cpp`](../tools/bake_sf2_pat/bake_sf2_pat.cpp) (`README.md` included; emits `G000..G127.PAT`, `D027..D087.PAT`, `GM.CFG`, `--make-test-sf2` self-test, Creative/FluidSynth `0.4×` attenuation scale, and fallback stereo pairing for broken `wSampleLink == 0` headers; `M2B_GM_SF2_PAT=PASS F2=512`).
   - Selected **GeneralUser GS v1.471** (Permissive License v2.0) as primary GM bank; **FluidR3_GM (MIT License)** kept as MIT fallback (avoid GPL **TimGM6mb** as default SDK asset).
   - Keep MT-32 / CM-32L strictly for legacy compatibility and testing (never bundle Roland ROMs or derived `.PAT` banks).
+- [x] **Native Creative SB16 (`CT2230`) + Roland `SCB-55` (`MPU-401 UART`) Support & Dual-Card Coexistence** *(Complete — Verified in QEMU & Real-HW Pentium III 500MHz + CT2230 + SCB-55 + GUS Extreme)*:
+  - Added independent PCM (`HX_AUDIO=auto|gusmax|gus|sb16`) and MIDI (`HX_MIDI=mpu|scb55|sb16|auto|gm|mt32|ext`) routing in [`Include/hxdosx/audio_hal.h`](../Include/hxdosx/audio_hal.h) and [`Src/SB16/hx_audio_hal.c`](../Src/SB16/hx_audio_hal.c).
+  - Hardened [`Src/SB16/hx_sb16_fallback.c`](../Src/SB16/hx_sb16_fallback.c): fixed MIDI 1.0 status byte lengths (`0xC0..0xDF` 2-byte Program Change / Channel Pressure), cold/warm MPU-401 UART reset, 16-channel Sustain-Off / All-Sound-Off / All-Notes-Off silencing on reset/exit, CT1745 Mixer `0x80`/`0x81` IRQ/DMA auto-setup, and 6 dB/octave logarithmic CT1745 stereo volume (`0x32`/`0x33` Voice, `0x34`/`0x35` MIDI/WaveBlaster); unmuted CS4231A external Line-In (`I18`/`I19`) at 0 dB in [`Src/SB16/hx_cs4231.c`](../Src/SB16/hx_cs4231.c).
+  - Added freestanding zero-TSR initializer & self-test [`tools/hx_sb16init/sb16init.c`](../tools/hx_sb16init/sb16init.c) (`SB16INIT.EXE`, 0 SSE2), extended [`tools/hx_players/hxmidi.c`](../tools/hx_players/hxmidi.c) (`--mpu`, `--sb16`, `--gs`, 50 ms post-reset settle), and upgraded [`tools/hx_voltest/voltest.c`](../tools/hx_voltest/voltest.c) (GM System On + `CC 7` init, `--8bit`, `--log`, SB16 mixer/8237A/PIC diagnostics).
+  - Real-HW verified: `CT2230 DSP v4.13 + OPL3 + MPU 0x330` (`SB16INIT_RESULT=PASS`), `TOCATTA.MID` on Roland SCB-55 (`HXMIDI --sb16 --gs`), 16-bit 44.1 kHz stereo DMA 5 (`WAVE_POS=3,110,398`, `VOLTEST_RESULT=PASS`) & 8-bit 22.05 kHz stereo DMA 1 (`WAVE_POS=777,609`, `VOLTEST_RESULT=PASS`), and clean dual-card coexistence (`CT2230 IRQ 5` + `GUS Extreme IRQ 7` with onboard ESS ES1688 parked on `230h`).
 - [ ] **Optional Freestanding Ogg Vorbis Streaming**:
   - Stream compressed digital BGM through `DSOUND.DLL` for new DOS Retro Game SDK titles.
 

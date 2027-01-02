@@ -144,6 +144,9 @@ typedef struct hx_audio_state {
     uint8_t            sb_dsp_ver;
     uint8_t            sb_pause_cmd;
     uint8_t            sb_cont_cmd;
+    uint8_t            midi_use_mpu;
+    uint8_t            sb_mpu_uart;
+    uint32_t           sb_midi_vol;
     uint32_t           sb_model;
 } hx_audio_state_t;
 
@@ -230,6 +233,9 @@ HX_NO_SSE void     hx_sb16_pause(hx_audio_state_t *st);
 HX_NO_SSE void     hx_sb16_continue(hx_audio_state_t *st);
 HX_NO_SSE uint32_t hx_sb16_play_delta(hx_audio_state_t *st);
 HX_NO_SSE void     hx_sb16_apply_vol(hx_audio_state_t *st);
+HX_NO_SSE void     hx_sb16_parse_blaster_midi(hx_audio_state_t *st);
+HX_NO_SSE void     hx_sb16_apply_midi_vol(hx_audio_state_t *st);
+HX_NO_SSE void     hx_sb_mpu_silence_all(void);
 HX_NO_SSE uint32_t HX_CDECL hx_sb_mpu_reset_c(void);
 HX_NO_SSE uint8_t  HX_CDECL hx_sb_mpu_read_data_c(void);
 HX_NO_SSE void     HX_CDECL hx_sb_mpu_write_data_c(uint8_t data);

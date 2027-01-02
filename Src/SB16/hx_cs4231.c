@@ -28,6 +28,8 @@
 #define CS_PLY_LWR_CNT 0x0Fu
 #define CS_ALT_FEAT_1  0x10u
 #define CS_ALT_FEAT_2  0x11u
+#define CS_LINE_L      0x12u /* External Line-In Left (e.g. CT2230 pass-through) */
+#define CS_LINE_R      0x13u /* External Line-In Right (e.g. CT2230 pass-through) */
 #define CS_IRQ_STATUS  0x18u
 #define CS_VERSION     0x19u
 
@@ -176,6 +178,9 @@ HX_NO_SSE int32_t hx_cs4231_probe_and_init(hx_audio_state_t *st) {
     /* CRITICAL GUS MAX ROUTING: Unmute AUX1 (I02/I03 = GF1 Synth) at 0 dB! */
     hx_cs_out(st, CS_AUX1_L, 0x08u);
     hx_cs_out(st, CS_AUX1_R, 0x08u);
+    /* Unmute external Line-In (I18/I19 = e.g. CT2230 pass-through) at 0 dB */
+    hx_cs_out(st, CS_LINE_L, 0x08u);
+    hx_cs_out(st, CS_LINE_R, 0x08u);
     /* Keep CD-ROM AUX2 muted to avoid noise floor */
     hx_cs_out(st, CS_AUX2_L, 0x9Fu);
     hx_cs_out(st, CS_AUX2_R, 0x9Fu);
