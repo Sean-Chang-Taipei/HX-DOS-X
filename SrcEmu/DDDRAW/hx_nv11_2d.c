@@ -116,6 +116,7 @@ static uint32_t g_cached_rop        = 0xFFFFFFFFu;
 static uint32_t g_cached_blit_ck    = 0u;
 static uint32_t g_cached_chroma_bpp = 0u;
 static uint32_t g_cached_chroma_val = 0xFFFFFFFFu;
+static uint32_t g_cached_subch7_obj = 0u;
 static uint32_t g_display_bpp       = 0u;
 
 /* Offscreen VRAM allocator (works on both NV11 and generic VESA LFB) */
@@ -460,6 +461,7 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     uint32_t fb_map    = g_stats.vram_bytes;
     uint32_t fb_usable = g_stats.vram_usable_bytes;
     uint32_t is_nv10   = (g_stats.device_id >= 0x0100u && g_stats.device_id <= 0x0103u) ? 1u : 0u;
+    uint32_t is_nv11   = (g_stats.device_id >= 0x0110u && g_stats.device_id <= 0x0113u) ? 1u : 0u;
     uint32_t i;
     (void)width;
     (void)height;
@@ -503,6 +505,12 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     /* RAMHT slot 8: (0x80000018 ^ (0x80000018 >> 27)) & 0x1FF == 8 */
     g_pramin[0x0010u] = NV_OBJ_HANDLE_BLIT_CHROMA;
     g_pramin[0x0011u] = 0x8001120Au;
+    /* RAMHT slot 9: (0x80000019 ^ (0x80000019 >> 27)) & 0x1FF == 9 */
+    g_pramin[0x0012u] = NV_OBJ_HANDLE_CELSIUS_3D;
+    g_pramin[0x0013u] = 0x8001120Bu;
+    /* RAMHT slot 10: (0x8000001A ^ (0x8000001A >> 27)) & 0x1FF == 10 */
+    g_pramin[0x0014u] = NV_OBJ_HANDLE_DMA_VRAM;
+    g_pramin[0x0015u] = 0x8000120Cu;
 
     g_pramin[0x0800u] = 0x00003000u;
     g_pramin[0x0801u] = fb_map - 1u;
@@ -559,6 +567,18 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     g_pramin[0x0829u] = 0x00000000u;
     g_pramin[0x082Au] = 0x12001200u;
     g_pramin[0x082Bu] = 0x00000000u;
+
+    /* Celsius 3D object (NV10=0x0056, NV11=0x1196 -> bit22|0x96, NV15=0x0096), instance 0x120B */
+    g_pramin[0x082Cu] = is_nv10 ? 0x00000056u : (is_nv11 ? 0x00400096u : 0x00000096u);
+    g_pramin[0x082Du] = 0x00000A00u; /* CTX_SWITCH2 color format LE_A8R8G8B8 */
+    g_pramin[0x082Eu] = 0x00000000u;
+    g_pramin[0x082Fu] = 0x00000000u;
+
+    /* 3D VRAM DMA object (NV03_DMA_IN_MEMORY_CLASS=0x3D | VRAM=0x3000), instance 0x120C */
+    g_pramin[0x0830u] = 0x0000303Du;
+    g_pramin[0x0831u] = fb_map - 1u;
+    g_pramin[0x0832u] = 0x00000003u;
+    g_pramin[0x0833u] = 0x00000003u;
 
     /* PGRAPH init (nv_hw.c NV_ARCH_10) */
     g_pgraph[0x0080u / 4u] = 0xFFFFFFFFu;
@@ -663,6 +683,7 @@ static HX_NO_SSE uint32_t nv11_hw_start(uint32_t width, uint32_t height, uint32_
     g_cached_blit_ck    = 0u;
     g_cached_chroma_bpp = 0u;
     g_cached_chroma_val = 0xFFFFFFFFu;
+    g_cached_subch7_obj = 0x80000017u;
 
     g_stats.active = 1u;
 
@@ -773,6 +794,7 @@ HX_STDCALL HX_NO_SSE void hx_nv11_on_mode_restore(void) {
             g_pcrtc0[0x0800u / 4u] = 0u;
         }
         g_stats.active = 0u;
+        g_cached_subch7_obj = 0u;
     }
 }
 
@@ -912,7 +934,7 @@ uint32_t hx_nv11_get_display_bpp(void) {
     return g_display_bpp;
 }
 
-uint32_t hx_nv11_ptr_to_offset(const void *ptr, uint32_t *out_off) {
+uint32_t HX_STDCALL HX_NO_SSE hx_nv11_ptr_to_offset(const void *ptr, uint32_t *out_off) {
     uintptr_t base = (uintptr_t)g_fb_linear;
     uintptr_t p    = (uintptr_t)ptr;
     uint32_t off;
@@ -925,6 +947,253 @@ uint32_t hx_nv11_ptr_to_offset(const void *ptr, uint32_t *out_off) {
     }
     *out_off = off;
     return 1u;
+}
+
+/* --------------------------------------------------------------------------
+ * Phase 4C-1: Celsius 3D Pipe Init & Shared DMA Bridge Helpers
+ * -------------------------------------------------------------------------- */
+
+static HX_NO_SSE uint32_t nv11_pgraph_idle(void) {
+    uint32_t spins = 0u;
+    while (g_pgraph[0x0700u / 4u] != 0u) {
+        if (++spins > NV_POLL_LIMIT) {
+            nv11_fault_disable();
+            return 0u;
+        }
+    }
+    return 1u;
+}
+
+HX_STDCALL HX_NO_SSE uint32_t hx_nv11_3d_init_pipe(void) {
+    static const uint32_t pipe_6400_tail[25] = {
+        0x3F800000u, 0x40000000u, 0x40000000u, 0x40000000u, 0x40000000u,
+        0x00000000u, 0x00000000u, 0x3F800000u, 0x00000000u, 0x3F000000u,
+        0x3F000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+        0x3F800000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+        0x00000000u, 0x3F800000u, 0x3F800000u, 0x3F800000u, 0x3F800000u
+    };
+    uint32_t is_nv11 = (g_stats.device_id >= 0x0110u && g_stats.device_id <= 0x0113u) ? 1u : 0u;
+    uint32_t i;
+
+    if (!g_stats.active || g_stats.faulted || !g_pgraph) {
+        return 0u;
+    }
+
+    hx_nv11_sync();
+    if (g_stats.faulted) {
+        return 0u;
+    }
+
+    /* Briefly pause PFIFO -> PGRAPH while updating 3D debug & pipe RAM */
+    g_pgraph[0x0720u / 4u] = 0u;
+    if (!nv11_pgraph_idle()) {
+        return 0u;
+    }
+
+    /* Zero 3D/clip/state regs (preserve 2D BOFFSET0/1, BBASE0/1, BPITCH0/1, BLIMIT0/1) */
+    for (i = 0x0500u; i <= 0x058Cu; i += 4u) g_pgraph[i / 4u] = 0u;
+    for (i = 0x0600u; i <= 0x060Cu; i += 4u) g_pgraph[i / 4u] = 0u;
+    for (i = 0x0648u; i <= 0x0654u; i += 4u) g_pgraph[i / 4u] = 0u;
+    for (i = 0x0660u; i <= 0x066Cu; i += 4u) g_pgraph[i / 4u] = 0u;
+    for (i = 0x0678u; i <= 0x0680u; i += 4u) g_pgraph[i / 4u] = 0u;
+    for (i = 0x068Cu; i <= 0x06A0u; i += 4u) g_pgraph[i / 4u] = 0u;
+    g_pgraph[0x0710u / 4u] = 0u; /* NV10_PGRAPH_SURFACE */
+    g_pgraph[0x0714u / 4u] = 0u; /* NV10_PGRAPH_STATE */
+    g_pgraph[0x0724u / 4u] = 0u; /* NV04_PGRAPH_BPIXEL */
+    for (i = 0x0800u; i <= 0x0814u; i += 4u) g_pgraph[i / 4u] = 0u;
+    g_pgraph[0x0830u / 4u] = 0u; /* NV04_PGRAPH_STORED_FMT */
+    for (i = 0x0E00u; i <= 0x0EA8u; i += 4u) g_pgraph[i / 4u] = 0u;
+    for (i = 0x0F00u; i <= 0x0F4Cu; i += 4u) g_pgraph[i / 4u] = 0u; /* WINCLIP, XFMODE0/1, GLOBALSTATE0/1 */
+
+    /* 3D-enabled PGRAPH debug & channel context defaults (NV11 bit 27 on DEBUG_2) */
+    g_pgraph[0x0084u / 4u] = 0x00118700u;
+    g_pgraph[0x0088u / 4u] = is_nv11 ? 0x2DF92AD9u : 0x25F92AD9u;
+    g_pgraph[0x008Cu / 4u] = 0xF5DE0830u;
+    g_pgraph[0x0090u / 4u] = 0x00000000u;
+
+    g_pgraph[0x0E88u / 4u] = 0x08000000u;
+    g_pgraph[0x0E9Cu / 4u] = 0x4B7FFFFFu;
+    g_pgraph[0x0514u / 4u] = 0x0001FFFFu;
+    g_pgraph[0x0E10u / 4u] = 0x00001000u;
+    g_pgraph[0x0E14u / 4u] = 0x00001000u;
+    g_pgraph[0x0E30u / 4u] = 0x00080008u;
+    g_pgraph[0x0E34u / 4u] = 0x00080008u;
+
+    /* Hidden Celsius Transform Pipe RAM load (nv10_gr_load_pipe + nv10_gr_create_pipe) */
+    g_pgraph[0x0F40u / 4u] = 0x10000000u;
+    g_pgraph[0x0F44u / 4u] = 0x00000000u;
+
+    g_pgraph[0x0F50u / 4u] = 0x000064C0u;
+    for (i = 0u; i < 4u; i++) g_pgraph[0x0F54u / 4u] = 0x3F800000u;
+    for (i = 0u; i < 4u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+
+    g_pgraph[0x0F50u / 4u] = 0x00006AB0u;
+    for (i = 0u; i < 3u; i++) g_pgraph[0x0F54u / 4u] = 0x3F800000u;
+
+    g_pgraph[0x0F50u / 4u] = 0x00006A80u;
+    for (i = 0u; i < 3u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+
+    g_pgraph[0x0F50u / 4u] = 0x00000040u;
+    g_pgraph[0x0F54u / 4u] = 0x00000008u;
+
+    g_pgraph[0x0F50u / 4u] = 0x00000200u;
+    for (i = 0u; i < 48u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    if (!nv11_pgraph_idle()) {
+        return 0u;
+    }
+
+    g_pgraph[0x0F40u / 4u] = 0u;
+    g_pgraph[0x0F44u / 4u] = 0u;
+
+    /* 0x6400: 211 zeros + 25-word tail (0x3B0 bytes) */
+    g_pgraph[0x0F50u / 4u] = 0x00006400u;
+    for (i = 0u; i < 211u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    for (i = 0u; i < 25u; i++)  g_pgraph[0x0F54u / 4u] = pipe_6400_tail[i];
+
+    /* 0x6800: 162 zeros + 1.0f + 25 zeros (0x2F0 bytes) */
+    g_pgraph[0x0F50u / 4u] = 0x00006800u;
+    for (i = 0u; i < 162u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    g_pgraph[0x0F54u / 4u] = 0x3F800000u;
+    for (i = 0u; i < 25u; i++)  g_pgraph[0x0F54u / 4u] = 0x00000000u;
+
+    /* 0x6C00: 4 zeros + -1.0f + 7 zeros (0x030 bytes) */
+    g_pgraph[0x0F50u / 4u] = 0x00006C00u;
+    for (i = 0u; i < 4u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    g_pgraph[0x0F54u / 4u] = 0xBF800000u;
+    for (i = 0u; i < 7u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+
+    /* 0x7000: 12 zeros + 7*(0x7149F2CA,0,0,0) + 0x7149F2CA + 35 zeros (0x130 bytes) */
+    g_pgraph[0x0F50u / 4u] = 0x00007000u;
+    for (i = 0u; i < 12u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    for (i = 0u; i < 7u; i++) {
+        g_pgraph[0x0F54u / 4u] = 0x7149F2CAu;
+        g_pgraph[0x0F54u / 4u] = 0x00000000u;
+        g_pgraph[0x0F54u / 4u] = 0x00000000u;
+        g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    }
+    g_pgraph[0x0F54u / 4u] = 0x7149F2CAu;
+    for (i = 0u; i < 35u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+
+    /* 0x7400, 0x7800, 0x4400, 0x0000, 0x0040 */
+    g_pgraph[0x0F50u / 4u] = 0x00007400u;
+    for (i = 0u; i < 48u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    g_pgraph[0x0F50u / 4u] = 0x00007800u;
+    for (i = 0u; i < 48u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    g_pgraph[0x0F50u / 4u] = 0x00004400u;
+    for (i = 0u; i < 32u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    g_pgraph[0x0F50u / 4u] = 0x00000000u;
+    for (i = 0u; i < 16u; i++) g_pgraph[0x0F54u / 4u] = 0x00000000u;
+    g_pgraph[0x0F50u / 4u] = 0x00000040u;
+    for (i = 0u; i < 4u; i++)  g_pgraph[0x0F54u / 4u] = 0x00000000u;
+
+    if (!nv11_pgraph_idle()) {
+        return 0u;
+    }
+
+    g_pgraph[0x0144u / 4u] = 0x10010100u;                          /* NV10_PGRAPH_CTX_CONTROL */
+    g_pgraph[0x0148u / 4u] = g_pgraph[0x0148u / 4u] & 0x00FFFFFFu; /* NV10_PGRAPH_CTX_USER (chid=0) */
+    g_pgraph[0x0764u / 4u] = g_pgraph[0x0764u / 4u] & 0xCFFFFFFFu; /* NV10_PGRAPH_FFINTFC_ST2 */
+    g_pgraph[0x0714u / 4u] = 0x00000000u;                          /* NV10_PGRAPH_STATE (clean Celsius) */
+    g_pgraph[0x0100u / 4u] = 0xFFFFFFFFu;                          /* clear stale INTR bits */
+    g_pgraph[0x0720u / 4u] = 0x00000001u;                          /* re-enable PFIFO -> PGRAPH */
+    HX_COMPILER_BARRIER();
+    return g_stats.faulted ? 0u : 1u;
+}
+
+HX_STDCALL HX_NO_SSE uint32_t hx_nv11_3d_bind(void) {
+    if (!g_stats.active || g_stats.faulted) {
+        return 0u;
+    }
+    if (g_cached_subch7_obj != NV_OBJ_HANDLE_CELSIUS_3D) {
+        if (!nv11_dma_start(NV_SUBCH7_SET_OBJECT, 1u)) {
+            return 0u;
+        }
+        nv11_dma_next(NV_OBJ_HANDLE_CELSIUS_3D);
+        g_cached_subch7_obj = NV_OBJ_HANDLE_CELSIUS_3D;
+    }
+    g_cached_bpp       = 0u;
+    g_cached_src_pitch = 0u;
+    g_cached_dst_pitch = 0u;
+    g_cached_src_off   = 0xFFFFFFFFu;
+    g_cached_dst_off   = 0xFFFFFFFFu;
+    g_cached_rop       = 0xFFFFFFFFu;
+    return g_stats.faulted ? 0u : 1u;
+}
+
+HX_STDCALL HX_NO_SSE uint32_t hx_nv11_dma_start_pub(uint32_t tag, uint32_t count) {
+    if (!g_stats.active || g_stats.faulted) {
+        return 0u;
+    }
+    return nv11_dma_start(tag, count);
+}
+
+HX_STDCALL HX_NO_SSE void hx_nv11_dma_next_pub(uint32_t data) {
+    nv11_dma_next(data);
+}
+
+HX_STDCALL HX_NO_SSE void hx_nv11_kickoff_pub(void) {
+    nv11_kickoff();
+}
+
+HX_STDCALL HX_NO_SSE uint32_t hx_nv11_2d_fill_rect(uint32_t dst_off,
+                                                   uint32_t pitch,
+                                                   uint32_t bpp,
+                                                   uint32_t x,
+                                                   uint32_t y,
+                                                   uint32_t w,
+                                                   uint32_t h,
+                                                   uint32_t fill_val) {
+    if (!g_stats.active || g_stats.faulted || w == 0u || h == 0u || pitch == 0u) {
+        return 0u;
+    }
+    if (bpp != 8u && bpp != 16u && bpp != 32u) {
+        return 0u;
+    }
+    if ((dst_off & 63u) != 0u || (pitch & 63u) != 0u) {
+        return 0u;
+    }
+    nv11_bind_surfaces(bpp, pitch, pitch, dst_off, dst_off);
+    if (g_cached_rop != 0xCCu) {
+        if (!nv11_dma_start(NV_ROP_SET, 1u)) return 0u;
+        nv11_dma_next(0xCCu);
+        g_cached_rop = 0xCCu;
+    }
+    if (!nv11_dma_start(NV_RECT_SOLID_COLOR, 1u)) return 0u;
+    nv11_dma_next(fill_val);
+    if (!nv11_dma_start(NV_RECT_SOLID_RECTS_0, 2u)) return 0u;
+    nv11_dma_next((x << 16) | (y & 0xFFFFu));
+    nv11_dma_next((w << 16) | (h & 0xFFFFu));
+    nv11_kickoff();
+    g_stats.hw_fill_ops++;
+    return g_stats.faulted ? 0u : 1u;
+}
+
+HX_STDCALL HX_NO_SSE void hx_nv11_get_pgraph_debug(void *out64) {
+    uint32_t *d = (uint32_t *)out64;
+    if (!d) {
+        return;
+    }
+    if (g_pgraph) {
+        d[0]  = g_pgraph[0x0100u / 4u]; /* INTR */
+        d[1]  = g_pgraph[0x0104u / 4u]; /* NSTATUS */
+        d[2]  = g_pgraph[0x0108u / 4u]; /* NSOURCE */
+        d[3]  = g_pgraph[0x0700u / 4u]; /* STATUS */
+        d[4]  = g_pgraph[0x0704u / 4u]; /* TRAPPED_ADDR */
+        d[5]  = g_pgraph[0x0708u / 4u]; /* TRAPPED_DATA */
+        d[8]  = g_pgraph[0x0710u / 4u]; /* SURFACE */
+        d[9]  = g_pgraph[0x0714u / 4u]; /* STATE */
+        d[10] = g_pgraph[0x0724u / 4u]; /* BPIXEL */
+        d[11] = g_pgraph[0x0648u / 4u]; /* BOFFSET2 */
+        d[12] = g_pgraph[0x068Cu / 4u]; /* BLIMIT2 */
+        d[13] = g_pgraph[0x0148u / 4u]; /* CTX_USER */
+        d[14] = g_pgraph[0x014Cu / 4u]; /* CTX_SWITCH1 */
+        d[15] = g_pgraph[0x0F00u / 4u]; /* WINCLIP_H0 */
+    } else {
+        d[0] = d[1] = d[2] = d[3] = d[4] = d[5] = 0u;
+        d[8] = d[9] = d[10] = d[11] = d[12] = d[13] = d[14] = d[15] = 0u;
+    }
+    d[6] = g_fifo ? nv11_read_get() : 0u;
+    d[7] = g_dma_put;
 }
 
 HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
@@ -1170,6 +1439,11 @@ HX_STDCALL HX_NO_SSE uint32_t hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p) {
             uint32_t emitted = 0u;
 
             nv11_bind_surfaces(dst->dwBpp, dst->lPitch, dst->lPitch, dst_off, dst_off);
+            if (g_cached_subch7_obj != 0x80000017u) {
+                if (!nv11_dma_start(NV_SUBCH7_SET_OBJECT, 1u)) return 0u;
+                nv11_dma_next(0x80000017u);
+                g_cached_subch7_obj = 0x80000017u;
+            }
             if (!nv11_dma_start(NV_STRETCH_BLIT_FORMAT, 2u)) return 0u;
             nv11_dma_next(sfmt);
             nv11_dma_next(NV_STRETCH_BLIT_OPERATION_COPY);

@@ -102,7 +102,20 @@ ifdef ?HX_DDRAW_ACCEL
 g_hD3Dim700		dd 0
 g_pfnHxD3D7Create dd 0
 g_pfnD3DFlipHook dd 0
-g_d3dBridge		dd 8, offset SetD3DFlipHook
+g_d3dBridge		dd 60, offset SetD3DFlipHook
+				dd offset hx_nv11_is_active
+				dd offset hx_nv11_get_stats
+				dd offset hx_nv11_vram_alloc
+				dd offset hx_nv11_vram_free
+				dd offset hx_nv11_ptr_to_offset
+				dd offset hx_nv11_3d_init_pipe
+				dd offset hx_nv11_3d_bind
+				dd offset hx_nv11_dma_start_pub
+				dd offset hx_nv11_dma_next_pub
+				dd offset hx_nv11_kickoff_pub
+				dd offset hx_nv11_sync
+				dd offset hx_nv11_2d_fill_rect
+				dd offset hx_nv11_get_pgraph_debug
 endif
 
 	.CONST

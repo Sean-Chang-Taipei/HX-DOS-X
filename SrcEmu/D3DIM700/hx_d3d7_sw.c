@@ -262,7 +262,8 @@ static inline void write_pixel(HX_D3D7_DEVICE *dev, int32_t x, int32_t y,
                 return;
             }
         } else {
-            z_val = (uint32_t)(zc * 16777215.0f + 0.5f);
+            z_val = (uint32_t)(zc * 16777215.0f);
+            if (z_val > 0x00FFFFFFu) z_val = 0x00FFFFFFu;
             uint32_t *zp = (uint32_t *)(dev->rt.zb_bits + y * dev->rt.zb_pitch) + x;
             if (!cmp_u32(dev->rs[HX_D3DRS_ZFUNC], z_val, (*zp) & 0x00FFFFFFu)) {
                 dev->stats.pixels_zfail++;
@@ -439,7 +440,8 @@ static uint32_t HX_STDCALL sw_clear(HX_D3D7_DEVICE *dev,
     uint32_t c32 = color | 0xFF000000u;
     float zc = hx_d3d_clampf(z, 0.0f, 1.0f);
     uint16_t z16 = (uint16_t)(zc * 65535.0f + 0.5f);
-    uint32_t z24 = (uint32_t)(zc * 16777215.0f + 0.5f);
+    uint32_t z24 = (uint32_t)(zc * 16777215.0f);
+    if (z24 > 0x00FFFFFFu) z24 = 0x00FFFFFFu;
 
     for (uint32_t i = 0u; i < n; i++) {
         int32_t x1 = hx_d3d_clampi(list[i].x1, 0, (int32_t)dev->rt.width);
@@ -469,7 +471,7 @@ static uint32_t HX_STDCALL sw_clear(HX_D3D7_DEVICE *dev,
                     for (int32_t x = x1; x < x2; x++) p[x] = z16;
                 } else if (dev->rt.zb_bpp == 32u) {
                     uint32_t *p = (uint32_t *)row;
-                    for (int32_t x = x1; x < x2; x++) p[x] = (p[x] & 0xFF000000u) | z24;
+                    for (int32_t x = x1; x < x2; x++) p[x] = (p[x] & 0xFF000000u) | (z24 & 0x00FFFFFFu);
                 }
             }
         }

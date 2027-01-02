@@ -65,6 +65,16 @@ hx_nv11_flip            proto stdcall :dword
 hx_nv11_vram_alloc      proto stdcall :dword
 hx_nv11_vram_free       proto stdcall :dword
 hx_nv11_vram_free_bytes proto stdcall
+hx_nv11_is_active       proto stdcall
+hx_nv11_get_stats       proto stdcall :ptr
+hx_nv11_ptr_to_offset   proto stdcall :ptr, :ptr
+hx_nv11_3d_init_pipe    proto stdcall
+hx_nv11_3d_bind         proto stdcall
+hx_nv11_dma_start_pub   proto stdcall :dword, :dword
+hx_nv11_dma_next_pub    proto stdcall :dword
+hx_nv11_kickoff_pub     proto stdcall
+hx_nv11_2d_fill_rect    proto stdcall :dword, :dword, :dword, :dword, :dword, :dword, :dword, :dword
+hx_nv11_get_pgraph_debug proto stdcall :ptr
 hx_ddraw_get_fourcc_codes    proto stdcall :ptr dword, :ptr dword
 hx_ddraw_is_supported_fourcc proto stdcall :dword
 hx_nv11_overlay_update       proto stdcall :ptr

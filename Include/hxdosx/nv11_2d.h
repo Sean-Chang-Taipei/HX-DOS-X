@@ -50,6 +50,11 @@ typedef struct hx_nv11_ovl_stats {
 
 _Static_assert(sizeof(HX_NV11_OVL_STATS) == 64, "HX_NV11_OVL_STATS must be 64 bytes");
 
+#define NV_OBJ_HANDLE_CELSIUS_3D  0x80000019u
+#define NV_OBJ_HANDLE_DMA_VRAM    0x8000001Au
+#define NV_SUBCH7_SET_OBJECT      0x0000E000u
+#define NV_SUBCH7_TAG(mthd)       (0x0000E000u | ((mthd) & 0x1FFCu))
+
 void     HX_STDCALL hx_nv11_init(uint32_t allow_hw);
 void     HX_STDCALL hx_nv11_shutdown(void);
 void     HX_STDCALL hx_nv11_on_mode_set(void *fb_linear,
@@ -68,8 +73,18 @@ uint32_t HX_STDCALL hx_nv11_vram_free_bytes(void);
 uint32_t HX_STDCALL hx_nv11_try_blt(const HX_DD_BLT_PARAMS *p);
 void     HX_STDCALL hx_nv11_get_stats(HX_NV11_STATS *out);
 
+uint32_t HX_STDCALL hx_nv11_3d_init_pipe(void);
+uint32_t HX_STDCALL hx_nv11_3d_bind(void);
+uint32_t HX_STDCALL hx_nv11_dma_start_pub(uint32_t tag, uint32_t count);
+void     HX_STDCALL hx_nv11_dma_next_pub(uint32_t data);
+void     HX_STDCALL hx_nv11_kickoff_pub(void);
+uint32_t HX_STDCALL hx_nv11_2d_fill_rect(uint32_t dst_off, uint32_t pitch, uint32_t bpp,
+                                         uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                         uint32_t fill_val);
+void     HX_STDCALL hx_nv11_get_pgraph_debug(void *out64);
+
 volatile uint32_t *hx_nv11_get_pmc(void);
-uint32_t           hx_nv11_ptr_to_offset(const void *ptr, uint32_t *out_off);
+uint32_t HX_STDCALL hx_nv11_ptr_to_offset(const void *ptr, uint32_t *out_off);
 uint32_t           hx_nv11_get_display_bpp(void);
 
 #endif /* HXDOSX_NV11_2D_H */

@@ -449,6 +449,7 @@ _Static_assert(sizeof(HX_DDSURFACEDESC2) == 124, "HX_DDSURFACEDESC2 must be 124 
 #define HX_D3DTEXOPCAPS_ADDSIGNED             0x00000080u
 #define HX_D3DTEXOPCAPS_BLENDDIFFUSEALPHA     0x00000800u
 #define HX_D3DTEXOPCAPS_BLENDTEXTUREALPHA     0x00001000u
+#define HX_D3DTEXOPCAPS_BLENDFACTORALPHA      0x00002000u
 #define HX_D3DTEXOPCAPS_BLENDCURRENTALPHA     0x00008000u
 #define HX_D3DVTXPCAPS_TEXGEN                 0x00000001u
 #define HX_D3DVTXPCAPS_MATERIALSOURCE7        0x00000002u
@@ -631,17 +632,74 @@ typedef uint32_t (HX_STDCALL *HX_D3DENUMPIXELFORMATSCALLBACK)(
  * ============================================================================ */
 typedef uint32_t (HX_STDCALL *HX_D3D_FLIP_HOOK_FN)(void *pPrimarySurf, uint32_t dwFlags);
 
+typedef struct hx_nv11_pgraph_debug {
+    uint32_t intr;              /* +0:  PGRAPH[0x0100/4] */
+    uint32_t nstatus;           /* +4:  PGRAPH[0x0104/4] */
+    uint32_t nsource;           /* +8:  PGRAPH[0x0108/4] */
+    uint32_t status;            /* +12: PGRAPH[0x0700/4] */
+    uint32_t trapped_addr;      /* +16: PGRAPH[0x0704/4] */
+    uint32_t trapped_data;      /* +20: PGRAPH[0x0708/4] */
+    uint32_t read_get;          /* +24: live FIFO READ_GET (DWORD idx) */
+    uint32_t dma_put;           /* +28: last written FIFO dmaPut (DWORD idx) */
+    uint32_t surface;           /* +32: PGRAPH[0x0710/4] */
+    uint32_t state;             /* +36: PGRAPH[0x0714/4] */
+    uint32_t bpixel;            /* +40: PGRAPH[0x0724/4] */
+    uint32_t boffset2;          /* +44: PGRAPH[0x0648/4] 3D color offset */
+    uint32_t blimit2;           /* +48: PGRAPH[0x068C/4] 3D color limit */
+    uint32_t ctx_user;          /* +52: PGRAPH[0x0148/4] active chid */
+    uint32_t ctx_switch1;       /* +56: PGRAPH[0x014C/4] active object class/mode */
+    uint32_t winclip_h0;        /* +60: PGRAPH[0x0F00/4] viewport clip H0 */
+} HX_NV11_PGRAPH_DEBUG;
+_Static_assert(sizeof(HX_NV11_PGRAPH_DEBUG) == 64, "HX_NV11_PGRAPH_DEBUG must be 64 bytes");
+
 typedef struct hx_dd7_d3d_bridge {
-    uint32_t size;
-    void (HX_STDCALL *set_flip_hook)(HX_D3D_FLIP_HOOK_FN cb);
+    uint32_t size;                                                                                  /* +0  */
+    void     (HX_STDCALL *set_flip_hook)(HX_D3D_FLIP_HOOK_FN cb);                                   /* +4  */
+    uint32_t (HX_STDCALL *nv11_is_active)(void);                                                    /* +8  */
+    void     (HX_STDCALL *nv11_get_stats)(void *out64);                                             /* +12 */
+    void *   (HX_STDCALL *nv11_vram_alloc)(uint32_t bytes);                                         /* +16 */
+    void     (HX_STDCALL *nv11_vram_free)(void *ptr);                                               /* +20 */
+    uint32_t (HX_STDCALL *nv11_ptr_to_offset)(const void *ptr, uint32_t *out_off);                  /* +24 */
+    uint32_t (HX_STDCALL *nv11_3d_init_pipe)(void);                                                 /* +28 */
+    uint32_t (HX_STDCALL *nv11_3d_bind)(void);                                                      /* +32 */
+    uint32_t (HX_STDCALL *nv11_dma_start)(uint32_t tag, uint32_t count);                            /* +36 */
+    void     (HX_STDCALL *nv11_dma_next)(uint32_t data);                                            /* +40 */
+    void     (HX_STDCALL *nv11_kickoff)(void);                                                      /* +44 */
+    void     (HX_STDCALL *nv11_sync)(void);                                                         /* +48 */
+    uint32_t (HX_STDCALL *nv11_2d_fill_rect)(uint32_t dst_off, uint32_t pitch, uint32_t bpp,        /* +52 */
+                                             uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                                             uint32_t fill_val);
+    void     (HX_STDCALL *nv11_get_pgraph_debug)(HX_NV11_PGRAPH_DEBUG *out);                        /* +56 */
 } HX_DD7_D3D_BRIDGE;
+_Static_assert(sizeof(HX_DD7_D3D_BRIDGE) == 60, "HX_DD7_D3D_BRIDGE must be 60 bytes");
 
 #define HX_D3D7_DEVINFOID_STATS       0x48583441u /* 'HX4A' */
 #define HX_D3D7_DEVINFOID_V2_HW       0x48583442u /* 'HX4B' */
 #define HX_D3D7_DEVINFOID_V2_READBACK 0x48583443u /* 'HX4C' */
+#define HX_D3D7_DEVINFOID_NV11_HW     0x48583444u /* 'HX4D' */
 #define HX_D3D7_BACKEND_SW_RGB        1u
 #define HX_D3D7_BACKEND_VOODOO2       2u
 #define HX_D3D7_BACKEND_NV11          3u
+
+typedef struct hx_d3d7_nv11_hwinfo {
+    uint32_t vendor_id;         /* +0:  0x10DE */
+    uint32_t device_id;         /* +4:  e.g. 0x0110 (NV11) */
+    uint32_t revision;          /* +8:  e.g. 0xB2 */
+    uint32_t vram_bytes;        /* +12: e.g. 64 MB */
+    uint32_t width;             /* +16: Active width (640/800/1024) */
+    uint32_t height;            /* +20: Active height (480/600/768) */
+    uint32_t bpp;               /* +24: Color bpp (16/32) */
+    uint32_t z_bpp;             /* +28: Z-buffer bpp (16/32) */
+    uint32_t rt_off;            /* +32: Current render target VRAM offset */
+    uint32_t z_off;             /* +36: Current Z-buffer VRAM offset */
+    uint32_t fifo_dwords;       /* +40: Cumulative pushbuffer DWORDs kicked off */
+    uint32_t tris_out;          /* +44: Triangles submitted to Celsius 3D */
+    uint32_t tex_uploads;       /* +48: Morton-swizzled textures uploaded */
+    uint32_t pgraph_intr;       /* +52: PGRAPH[0x0100/4] error bits */
+    uint32_t trapped_addr;      /* +56: PGRAPH[0x0704/4] trapped addr */
+    uint32_t trapped_data;      /* +60: PGRAPH[0x0708/4] trapped data */
+} HX_D3D7_NV11_HWINFO;
+_Static_assert(sizeof(HX_D3D7_NV11_HWINFO) == 64, "HX_D3D7_NV11_HWINFO must be 64 bytes");
 
 #define HX_D3D7_V2_DAC_UNKNOWN        0u
 #define HX_D3D7_V2_DAC_ICS5342        1u

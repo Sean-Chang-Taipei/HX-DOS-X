@@ -302,4 +302,10 @@ void     hx_d3d7_v2_fill_devdesc7(HX_D3DDEVICEDESC7 *d);
 void     hx_d3d7_v2_emergency_shutdown(void);
 extern const HX_D3D7_BACKEND_OPS g_hx_d3d7_v2_backend;
 
+/* hx_d3d7_nv11.c (Phase 4C-1: NVIDIA GeForce2 MX NV11 Celsius 0x0096 HAL) */
+uint32_t hx_d3d7_nv11_is_present(void);
+uint32_t hx_d3d7_nv11_is_active(void);
+void     hx_d3d7_nv11_fill_devdesc7(HX_D3DDEVICEDESC7 *d, uint32_t as_tnl);
+extern const HX_D3D7_BACKEND_OPS g_hx_d3d7_nv11_backend;
+
 #endif /* HX_D3D7_INTERNAL_H */

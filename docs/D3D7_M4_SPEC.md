@@ -120,7 +120,7 @@ Mirroring native Win98/DX7, HX-DOS-X introduces a dedicated freestanding DLL (`S
 | **Phase 4-0** *(Complete)* | `docs/D3D7_M4_SPEC.md`, `tools/hx_v2probe/v2probe.c` (`V2PROBE.EXE` + `RUNV2P.BAT`) | Real-HW `V2PROBE.TXT` PASS: `121A:0002`, `chuckRev=4`, `fbiBoardID=4`, **`DAC_TYPE=ICS5342`**, `VGA_PASS_MATCH=1`, `IDLE_AFTER=1`. |
 | **Phase 4A** *(Complete)* | DX7 ABI fixes in `DDDRAW.DLL` (`DDSURFACEDESC2` 124B, Z/Tex surfaces, `QueryInterface(IID_IDirect3D7)`); `D3DIM700.DLL` COM core + Katmai SSE1 T&L + `SW-RGB` 16/32bpp rasterizer | Verified in QEMU (`51/51`) + real PIII 500MHz (`M4A_LOG.TXT`): `MAX_ERR=0`, bit-exact `16BPP CRC32=0x4C649A0D` & `32BPP CRC32=0xDC027101`, `7.1 FPS`, `FAULT=0`. |
 | **Phase 4B** *(Complete)* | Freestanding SST-2 backend (ICS5342 90 MHz mode set `640×480@60`/`800×600@60`, 256 KB CMDFIFO, Packet 3 HW triangle setup, dual-TMU multitexture, safe VGA pass-through restore, opt-in `HX_V2_TRACE=1`) | Real-HW `TEST_M4B.EXE` (`800×600×16`): `trisOut=12`, `zFail=18,594`, `aFail=8,700`, `HOLES=0`, LFB parity `MEAN_DIFF=1/0/0` (`99%`), **`199.6 FPS`**, VSync `15,547 µs`, GUS `UNDERRUNS=0`, `M4B_TEST=PASS`. |
-| **Phase 4C** | Pull MIT `envytools`/`nouveau_vieux` `nv10_3d` refs; NV11 Celsius 3D engine reusing Milestone 3B `PFIFO`/`PRAMIN` pushbuffer (`640×480`, `800×600`, `1024×768`, 16/32bpp, HW T&L) | Real-HW `TEST_M4C.EXE`: `1024×768` forced on NV11, VRAM readback vs `SW-RGB`, non-zero FIFO count, `FAULT=0`, 3-way SW vs Voodoo2 vs NV11 benchmark. |
+| **Phase 4C-1** *(Complete)* | Pull MIT `envytools`/`nouveau_vieux` `nv10_3d` refs; NV11 Celsius `0x1196` 3D HAL reusing Milestone 3B `PFIFO`/`PRAMIN` pushbuffer (`640×480`, `800×600`, `1024×768`, 16/32bpp) + dual-card auto-routing + `SW-RGB` Z24 rounding fix | Real-HW `TEST_M4C.EXE` + `TEST_M4B.EXE` (`177/177` Layer 1 w/ `22/22` zero-SSE2, `51/51` QEMU smoke): `640×480×16` **`884.9 FPS`**, `800×600×16` **`573.3 FPS`**, `1024×768×32` **`147.0 FPS`**, all `99%` / `MEAN_DIFF=1/0/0`, `PGRAPH_INTR=0`, `0 UNDERRUNS`, Voodoo2 `800×600×16` **`199.6 FPS`** regression PASS. |
 | **Phase 4D** | Fixed-mode `DEMO3D.EXE` (textured scene, dynamic point light, dual-TMU, alpha particles, Z-buffer, input, GUS 44.1 kHz PCM + MIDI BGM) | Real-HW 20s soak per mode (`--dev sw|voodoo2|nv11 --res 640x480|800x600|1024x768`), 60 FPS target, clean audio, clean DOS exit. |
 
 ---
@@ -190,3 +190,49 @@ Captured from `D:\HXTEST\M4B_LOG.TXT` and `D:\HXTEST\V2_TRACE.TXT` on real Penti
   5. LFB readback programs `lfbMode` via CMDFIFO and idles *before* clearing `SST_EN_CMDFIFO_OFFSCREEN`, with zero register writes while locked.
   6. `v2_flip_hook()` performs both a naked direct `swapbufferCMD` write and the CMDFIFO Packet 1 write so `status[30:28]` (`SST_SWAPBUFPENDING`) stays synced.
   7. Diagnostic step trace `V2_TRACE.TXT` is opt-in via `HX_V2_TRACE=1` (zero files written during normal runs).
+
+---
+
+## 9. Verified Real-Hardware Phase 4C-1 Baseline (`NVIDIA GeForce2 MX NV11 Celsius 0x1196 HAL`) *(Complete — Verified on Real PIII 500MHz + GeForce2 MX + Voodoo2 Hardware)*
+
+Reuses `DDDRAW.DLL`'s proven `PFIFO`/`PRAMIN` DMA pushbuffer ring and 64 MB VRAM allocator via an extended 60-byte `HX_DD7_D3D_BRIDGE` (`Include/hxdosx/d3d7_abi.h`), verified with **`177/177` Layer 1 checks** (`22/22` zero-SSE2 C `.OBJ`s) and **`51/51` QEMU smoke checks**:
+
+- **PRAMIN Objects (`SrcEmu/DDDRAW/hx_nv11_2d.c`)**:
+  - RAMHT slot 9: `0x80000019` → instance `0x120B` (NV11 class `0x1196`: `w0 = 0x00400096` with bit 22 NV11 mode bit and `w1 = 0x00000A00` `CTX_SWITCH2` LE_A8R8G8B8; NV15 uses `0x00000096`, NV10 uses `0x00000056`).
+  - RAMHT slot 10: `0x8000001A` → instance `0x120C` (`NV03_DMA_IN_MEMORY_CLASS`: `w0 = 0x0000303D`, `w1 = fb_map - 1`, `w2 = w3 = 0x00000003` with `PAGE_PRESENT | PAGE_RDWR`; 2D instance `0x1200` kept untouched).
+  - Subchannel 7 (`0xE000`) is dynamically shared between `ScaledImage (0x77)` and `Celsius 3D (0x96/0x1196)` via `g_cached_subch7_obj`.
+- **Lazy Celsius Transform Pipe RAM Init (`hx_nv11_3d_init_pipe`)**:
+  - Only runs when a 3D NV11 device initializes (zero impact on pure-2D M3B/M3D apps).
+  - Sets `PGRAPH_DEBUG_1 = 0x00118700`, `PGRAPH_DEBUG_2 (0x400088) = 0x2DF92AD9` on NV11 (bit 27 set; `0x25F92AD9` on NV10/15), `PGRAPH_DEBUG_3 = 0xF5DE0830`, `PGRAPH_DEBUG_4 = 0`.
+  - Zeros 3D context registers (`0x500..0x58C`, `0x600..0x60C`, `0x648..0x6A0` excluding 2D `BOFFSET0/1`/`BBASE0/1`/`BPITCH0/1`/`BLIMIT0/1`, `0x710`, `0x714`, `0x724`, `0x800..0x814`, `0x830`, `0xE00..0xEA8`, `0xF00..0xF4C`), loads the hidden `PGRAPH_PIPE_ADDRESS/DATA` (`0x400F50/0x400F54`) tables, then configures `CTX_CONTROL = 0x10010100`, `CTX_USER[31:24] = 0` (`chid = 0`), clears `FFINTFC_ST2[29:28]`, and keeps `PGRAPH_STATE (0x400714) = 0`.
+- **3D Rasterizer (`SrcEmu/D3DIM700/hx_d3d7_nv11.c`)**:
+  - Supports `640×480`, `800×600`, and `1024×768` at **16bpp (`R5G6B5 + Z16`)** and **32bpp (`A8R8G8B8 + Z24S8`)**.
+  - Binds DMA contexts `0x0180..0x0198` including `0x0190` (`NV10_3D_DMA_STATE`). Never emits `0x072C` (`NV10_3D_EYE_DIRECTION_X`), which is SW-trapped in NV11 silicon (Pipe RAM `0x6A80..0x6A88` is already initialized directly over MMIO).
+  - `Clear()` uses a **Pure Celsius 3D Quad Clear** on Subchannel 7 (zero 2D/3D PGRAPH switching).
+  - 16-slot Morton-swizzled POW2 texture cache in VRAM (`RGB565`, `A1R5G5B5`, `A4R4G4B4`, `X8R8G8B8`, `A8R8G8B8`, up to 2048×2048).
+  - 2-stage Register Combiners + Final Combiner (`RC_FINAL0 = 0x0000000C`, `RC_FINAL1 = 0x00001C80` when fog and specular are disabled) mapping DX7 stages 0 & 1, specular color sum, and fog.
+  - Immediate-mode Celsius triangle submission (`VERTEX_BEGIN_END_TRIANGLES`) fed by Katmai SSE1 T&L + clipper; NV11 RT switch emits 6× `NOP` quirk before changing `COLOR_OFFSET`/`ZETA_OFFSET`/`RT_FORMAT`.
+  - **NV11 Rev B2 Silicon Invariant (`RT_FORMAT` `0x0208`)**: Color and depth bpp are coupled in hardware (`R5G6B5` → `Z16`, `A8R8G8B8` → `Z24S8`), and bits `[5:4]` must be `0x00` (`0x0103` for 16bpp, `0x0108` for 32bpp). Setting `DEPTH_Z16` (`0x10`) traps `BAD_ARGUMENT` (`0x02000000`) at `0x00070208`.
+  - **`SW-RGB` Z24 Rounding Fix (`SrcEmu/D3DIM700/hx_d3d7_sw.c`)**: Fixed 24-bit Z conversion from `(uint32_t)(zc * 16777215.0f + 0.5f)` (which rounded `1.0f` to `0x01000000`, masking to `0x000000`) to `(uint32_t)(zc * 16777215.0f)` clamped to `0x00FFFFFFu`.
+  - Opt-in diagnostic trace `NV11TRC.TXT` (DOS 8.3) gated behind `HX_NV11_TRACE=1`, capturing the 64-byte `HX_NV11_PGRAPH_DEBUG` MMIO snapshot (`INTR`, `NSTATUS`, `NSOURCE`, `STATUS`, `TADDR`, `TDATA`, `GET`, `PUT`, `SURF`, `STATE`, `BPIX`, `BOFF2`, `BLIM2`, `CTXU`, `CTXS1`, `WCH0`).
+- **Diagnostic ABI (`HX_D3D7_DEVINFOID_NV11_HW = 'HX4D'`, 64 bytes)**:
+  - Reports `vendor_id`, `device_id`, `revision`, `vram_bytes`, `width`, `height`, `bpp`, `z_bpp`, `rt_off`, `z_off`, `fifo_dwords`, `tris_out`, `tex_uploads`, `pgraph_intr`, `trapped_addr`, `trapped_data`.
+- **Dual-Card Auto-Routing (`HX_D3D=auto|sw|v2|nv11`)**:
+
+| Requested Device | `640×480×16` / `800×600×16` | `1024×768` or `32bpp` | No HW / QEMU |
+| :--- | :--- | :--- | :--- |
+| `IID_IDirect3DTnLHalDevice` | NV11 Celsius | NV11 Celsius | `INVALID_DEVICE` |
+| `IID_IDirect3DHALDevice` | Voodoo2 (if present), else NV11 | NV11 Celsius | `INVALID_DEVICE` |
+| `IID_IDirect3DRGBDevice` | Katmai SSE1 SW-RGB | Katmai SSE1 SW-RGB | Katmai SSE1 SW-RGB |
+
+- **Verified Real-Hardware Results (`TEST_M4C.EXE` + `TEST_M4B.EXE` Dual-Card Regression)**:
+
+| Log File | Routed GPU | Mode | Parity (`MEAN_DIFF` / `NONBG_MATCH`) | Unlocked FPS | VSync / GUS Audio | Errors | Status |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `M4C_LOG.TXT` | GeForce2 MX (NV11) | `640×480×16` | `1/0/0` / **99%** | **884.9 FPS** | `16.8 ms` / `0 UNDERRUNS` | `PGRAPH_INTR=0` | **PASS** |
+| `M4C_800.TXT` | GeForce2 MX (NV11) | `800×600×16` | `1/1/0` / **99%** | **573.3 FPS** | `16.5 ms` / `0 UNDERRUNS` | `PGRAPH_INTR=0` | **PASS** |
+| `M4C_1024.TXT` | GeForce2 MX (NV11) | `1024×768×32` | `1/0/0` / **99%** | **147.0 FPS** | `16.7 ms` / `0 UNDERRUNS` | `PGRAPH_INTR=0` | **PASS** |
+| `M4B_LOG.TXT` | 3dfx Voodoo2 12MB | `800×600×16` | `1/0/0` / **99%** | **199.6 FPS** | `15.1 ms` / `0 UNDERRUNS` | `HOLES=0` | **PASS** |
+
+- Visual note (`VID_20270102_090741.mp4`, `1024×768×32`): Static 6-feature scene and 60 Hz `DDFLIP_WAIT` rotating textured cube rendered cleanly with zero defects (transient tearing during the `147 FPS` `DDFLIP_NOVSYNC` loop is expected double-buffer racing against CRT scanout).
+

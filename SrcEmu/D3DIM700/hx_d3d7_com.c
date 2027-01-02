@@ -435,11 +435,19 @@ static uint32_t HX_STDCALL dev7_release(HX_ID3DDEVICE7 *pThis) {
     return rc;
 }
 
-static uint32_t hx_d3d_is_sw_forced(void) {
+static uint32_t hx_d3d_env_mode(void) {
+    /* 0=auto, 1=sw, 2=v2, 3=nv11 */
     char buf[16];
     uint32_t n = GetEnvironmentVariableA("HX_D3D", buf, sizeof(buf));
-    if (n == 2u && (buf[0] == 's' || buf[0] == 'S') && (buf[1] == 'w' || buf[1] == 'W')) {
-        return 1u;
+    if (n == 2u) {
+        char c0 = (buf[0] >= 'A' && buf[0] <= 'Z') ? (char)(buf[0] + 32) : buf[0];
+        char c1 = (buf[1] >= 'A' && buf[1] <= 'Z') ? (char)(buf[1] + 32) : buf[1];
+        if (c0 == 's' && c1 == 'w') return 1u;
+        if (c0 == 'v' && c1 == '2') return 2u;
+    } else if (n == 4u) {
+        char c0 = (buf[0] >= 'A' && buf[0] <= 'Z') ? (char)(buf[0] + 32) : buf[0];
+        char c1 = (buf[1] >= 'A' && buf[1] <= 'Z') ? (char)(buf[1] + 32) : buf[1];
+        if (c0 == 'n' && c1 == 'v' && buf[2] == '1' && buf[3] == '1') return 3u;
     }
     return 0u;
 }
@@ -449,6 +457,9 @@ static uint32_t HX_STDCALL dev7_get_caps(HX_ID3DDEVICE7 *pThis, HX_D3DDEVICEDESC
     if (!pDesc) return HX_E_INVALIDARG;
     if (dev->backend && dev->backend->backend_id == HX_D3D7_BACKEND_VOODOO2) {
         hx_d3d7_v2_fill_devdesc7(pDesc);
+    } else if (dev->backend && dev->backend->backend_id == HX_D3D7_BACKEND_NV11) {
+        uint32_t as_tnl = hx_d3d_guid_eq(&dev->dev_guid, &HX_IID_IDirect3DTnLHalDevice);
+        hx_d3d7_nv11_fill_devdesc7(pDesc, as_tnl);
     } else {
         fill_sw_devdesc7(pDesc);
     }
@@ -475,7 +486,7 @@ static uint32_t HX_STDCALL dev7_enum_tex_fmts(HX_ID3DDEVICE7 *pThis, HX_D3DENUMP
 static uint32_t HX_STDCALL dev7_begin_scene(HX_ID3DDEVICE7 *pThis) {
     HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
     if (dev->in_scene) return HX_D3DERR_SCENE_IN_SCENE;
-    if (dev->backend->backend_id != HX_D3D7_BACKEND_VOODOO2) {
+    if (dev->backend->backend_id == HX_D3D7_BACKEND_SW_RGB) {
         if (lock_rt(dev) != HX_D3D_OK) return HX_E_FAIL;
     }
     dev->in_scene = 1u;
@@ -488,7 +499,7 @@ static uint32_t HX_STDCALL dev7_end_scene(HX_ID3DDEVICE7 *pThis) {
     if (!dev->in_scene) return HX_D3DERR_SCENE_NOT_IN_SCENE;
     uint32_t hr = dev->backend->end_scene(dev);
     unlock_textures(dev);
-    if (dev->backend->backend_id != HX_D3D7_BACKEND_VOODOO2) {
+    if (dev->backend->backend_id == HX_D3D7_BACKEND_SW_RGB) {
         unlock_rt(dev);
     }
     dev->in_scene = 0u;
@@ -524,7 +535,7 @@ static uint32_t HX_STDCALL dev7_clear(HX_ID3DDEVICE7 *pThis, uint32_t count, HX_
                                       uint32_t flags, HX_D3DCOLOR color, float z, uint32_t stencil) {
     HX_D3D7_DEVICE *dev = (HX_D3D7_DEVICE *)pThis;
     uint32_t temp_lock = 0u;
-    if (dev->backend->backend_id != HX_D3D7_BACKEND_VOODOO2 && !dev->rt.rt_locked) {
+    if (dev->backend->backend_id == HX_D3D7_BACKEND_SW_RGB && !dev->rt.rt_locked) {
         if (lock_rt(dev) != HX_D3D_OK) return HX_E_FAIL;
         temp_lock = 1u;
     }
@@ -896,7 +907,26 @@ static uint32_t HX_STDCALL d3d7_enum_devices(HX_ID3D7 *pThis, HX_D3DENUMDEVICESC
     (void)pThis;
     if (!cb) return HX_E_INVALIDARG;
     HX_D3DDEVICEDESC7 desc;
-    if (!hx_d3d_is_sw_forced() && hx_d3d7_v2_is_present()) {
+    uint32_t env_mode    = hx_d3d_env_mode();
+    uint32_t sw_forced   = (env_mode == 1u) ? 1u : 0u;
+    uint32_t v2_forced   = (env_mode == 2u) ? 1u : 0u;
+    uint32_t nv11_forced = (env_mode == 3u) ? 1u : 0u;
+    uint32_t has_nv11    = hx_d3d7_nv11_is_present();
+    uint32_t has_v2      = hx_d3d7_v2_is_present();
+
+    if (!sw_forced && !v2_forced && has_nv11) {
+        hx_d3d7_nv11_fill_devdesc7(&desc, 1u);
+        if (cb("NVIDIA GeForce2 MX (NV11 Celsius T&L HAL)", "Direct3D T&L HAL", &desc, ctx) == HX_D3DENUMRET_CANCEL) {
+            return HX_D3D_OK;
+        }
+        if (!has_v2 || nv11_forced) {
+            hx_d3d7_nv11_fill_devdesc7(&desc, 0u);
+            if (cb("NVIDIA GeForce2 MX (NV11 Celsius HAL)", "Direct3D HAL", &desc, ctx) == HX_D3DENUMRET_CANCEL) {
+                return HX_D3D_OK;
+            }
+        }
+    }
+    if (!sw_forced && !nv11_forced && has_v2) {
         hx_d3d7_v2_fill_devdesc7(&desc);
         if (cb("3dfx Voodoo2 12MB (SST-2 HAL)", "Direct3D HAL", &desc, ctx) == HX_D3DENUMRET_CANCEL) {
             return HX_D3D_OK;
@@ -913,9 +943,14 @@ static uint32_t HX_STDCALL d3d7_create_device(HX_ID3D7 *pThis, const hx_guid_t *
     if (!rclsid || !pSurf || !ppDev) return HX_E_INVALIDARG;
     *ppDev = HX_NULL;
 
+    uint32_t env_mode    = hx_d3d_env_mode();
+    uint32_t sw_forced   = (env_mode == 1u) ? 1u : 0u;
+    uint32_t v2_forced   = (env_mode == 2u) ? 1u : 0u;
+    uint32_t nv11_forced = (env_mode == 3u) ? 1u : 0u;
+
     const HX_D3D7_BACKEND_OPS *ops = HX_NULL;
-    if (hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DHALDevice)) {
-        if (hx_d3d_is_sw_forced() || !hx_d3d7_v2_is_present()) {
+    if (hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DTnLHalDevice)) {
+        if (sw_forced || v2_forced || !hx_d3d7_nv11_is_active()) {
             return HX_D3DERR_INVALID_DEVICE;
         }
         HX_DDSURFACEDESC2 sd;
@@ -924,11 +959,39 @@ static uint32_t HX_STDCALL d3d7_create_device(HX_ID3D7 *pThis, const hx_guid_t *
         if (pSurf->lpVtbl->GetSurfaceDesc(pSurf, &sd) != HX_DD_OK) {
             return HX_D3DERR_INVALID_DEVICE;
         }
-        uint32_t ok_res = ((sd.dwWidth == 640u && sd.dwHeight == 480u) ||
-                           (sd.dwWidth == 800u && sd.dwHeight == 600u)) &&
-                          (sd.ddpfPixelFormat.dwRGBBitCount == 16u);
-        if (!ok_res) return HX_D3DERR_INVALID_DEVICE;
-        ops = &g_hx_d3d7_v2_backend;
+        uint32_t bpp = sd.ddpfPixelFormat.dwRGBBitCount;
+        if (bpp != 16u && bpp != 32u) return HX_D3DERR_INVALID_DEVICE;
+        ops = &g_hx_d3d7_nv11_backend;
+    } else if (hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DHALDevice)) {
+        if (sw_forced) return HX_D3DERR_INVALID_DEVICE;
+        HX_DDSURFACEDESC2 sd;
+        hx_d3d_memset(&sd, 0u, sizeof(sd));
+        sd.dwSize = sizeof(sd);
+        if (pSurf->lpVtbl->GetSurfaceDesc(pSurf, &sd) != HX_DD_OK) {
+            return HX_D3DERR_INVALID_DEVICE;
+        }
+        uint32_t bpp = sd.ddpfPixelFormat.dwRGBBitCount;
+        uint32_t v2_res_ok = ((sd.dwWidth == 640u && sd.dwHeight == 480u) ||
+                              (sd.dwWidth == 800u && sd.dwHeight == 600u)) &&
+                             (bpp == 16u);
+        uint32_t nv11_bpp_ok = (bpp == 16u || bpp == 32u);
+
+        if (nv11_forced) {
+            if (!hx_d3d7_nv11_is_active() || !nv11_bpp_ok) return HX_D3DERR_INVALID_DEVICE;
+            ops = &g_hx_d3d7_nv11_backend;
+        } else if (v2_forced) {
+            if (!hx_d3d7_v2_is_present() || !v2_res_ok) return HX_D3DERR_INVALID_DEVICE;
+            ops = &g_hx_d3d7_v2_backend;
+        } else {
+            /* Dual-card auto-routing: Voodoo2 for 640x480/800x600@16, else NV11 */
+            if (hx_d3d7_v2_is_present() && v2_res_ok) {
+                ops = &g_hx_d3d7_v2_backend;
+            } else if (hx_d3d7_nv11_is_active() && nv11_bpp_ok) {
+                ops = &g_hx_d3d7_nv11_backend;
+            } else {
+                return HX_D3DERR_INVALID_DEVICE;
+            }
+        }
     } else if (hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRGBDevice) ||
                hx_d3d_guid_eq(rclsid, &HX_IID_IDirect3DRefDevice)) {
         ops = &g_hx_d3d7_sw_backend;
@@ -1043,8 +1106,13 @@ HX_DD7_D3D_BRIDGE g_hx_d3d7_bridge;
 uint32_t HX_STDCALL HxD3D7Create(void *pDD7, const HX_DD7_D3D_BRIDGE *pBridge, void **ppD3D7) {
     if (!ppD3D7) return HX_E_INVALIDARG;
     *ppD3D7 = HX_NULL;
-    if (pBridge && pBridge->size >= sizeof(HX_DD7_D3D_BRIDGE)) {
-        g_hx_d3d7_bridge = *pBridge;
+    hx_d3d_memset(&g_hx_d3d7_bridge, 0u, sizeof(g_hx_d3d7_bridge));
+    if (pBridge && pBridge->size > 0u) {
+        uint32_t copy_sz = pBridge->size;
+        if (copy_sz > (uint32_t)sizeof(HX_DD7_D3D_BRIDGE)) {
+            copy_sz = (uint32_t)sizeof(HX_DD7_D3D_BRIDGE);
+        }
+        hx_d3d_memcpy(&g_hx_d3d7_bridge, pBridge, copy_sz);
     }
 
     HX_D3D7_OBJ *obj = (HX_D3D7_OBJ *)VirtualAlloc(
