@@ -26,8 +26,11 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features prio
 
 ## 2. Open-Source TrueType Font → Unicode Glyph Pipeline
 
-- [ ] **Open-Source TrueType Font → Unicode Glyph Pipeline**:
-  - Build Unicode lookup table & bitmap/glyph atlas conversion workflow from open-source TTF fonts for multilingual/CJK in-game text rendering.
+- [x] **Open-Source TrueType Font → Unicode Glyph Pipeline** *(Complete — Verified in QEMU 64/64 & Real-HW Pentium III 500MHz + NV11)*:
+  - Added freestanding `HXFNT1` multi-page (`256×256` Voodoo2/NV11-safe) binary glyph atlas runtime [`Include/hxdosx/font_atlas.h`](../Include/hxdosx/font_atlas.h) (`HX_NO_SSE`, RFC 3629 UTF-8 decoder, O(log N) binary search, RGB565 & XRGB8888 alpha-blended draw with drop shadow).
+  - Built zero-dependency C++17 baker [`tools/bake_ttf_font/bake_ttf_font.cpp`](../tools/bake_ttf_font/bake_ttf_font.cpp) + MIT/PD `stb_truetype.h` (`README.md` included; `--make-test-font`, `--em-scale`, `--pixel-scale <N>`, `--charset ascii|cjk-basic|cjk-full`, `--text-file`, `--mono` with border trim, `--preview`, `--sample-bmp`).
+  - Built freestanding DOS verifier & multilingual HUD demo [`tools/hx_fonttest/fonttest.c`](../tools/hx_fonttest/fonttest.c) (`FONTTEST.EXE`, 19,968 B, **0 SSE2**, dual layout branches for 16px anti-aliased & 24px+12px pixel fonts; QEMU `FONT_UTF8_API=PASS`, `FONT_RENDER_CRC=PASS`, `FONTTEST_RESULT=PASS`, `731,158 glyphs/sec`; real-HW `212,418 glyphs/sec`).
+  - Default open-source fonts (SIL OFL 1.1, downloaded externally, never committed): **Iansui 芫荽** (`IAN16.HXF`: 10,589 glyphs / 38 pages / 2.58 MB; `IAN24.HXF`: 639 glyphs / 4 pages / 0.26 MB) & **Cubic 11 俐方體11號** (`CUB12.HXF`: 605 glyphs / `--em-scale --size 12 --mono` / 0.14 MB; `CUB24.HXF`: 605 glyphs / `--em-scale --size 12 --mono --pixel-scale 2` / 0.26 MB).
 
 ---
 
