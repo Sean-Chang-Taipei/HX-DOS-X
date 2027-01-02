@@ -72,7 +72,18 @@ extern HX_BOOL HX_STDCALL CloseHandle(void *h);
 #define NV10_3D_TEX_FMT_R5G6B5              0x00000280u
 #define NV10_3D_TEX_FMT_A8R8G8B8            0x00000300u
 #define NV10_3D_TEX_FMT_X8R8G8B8            0x00000380u
+#define NV10_3D_TEX_FMT_DXT1                0x00000600u
+#define NV10_3D_TEX_FMT_DXT3                0x00000700u
+#define NV10_3D_TEX_FMT_DXT5                0x00000780u
+#define NV10_3D_TEX_FMT_MIPMAP              0x00008000u
 #define NV10_3D_TEX_ENABLE_ENABLE           0x40000000u
+
+#define NV10_3D_TEX_MIN_NEAREST                 1u
+#define NV10_3D_TEX_MIN_LINEAR                  2u
+#define NV10_3D_TEX_MIN_NEAREST_MIPMAP_NEAREST  3u
+#define NV10_3D_TEX_MIN_LINEAR_MIPMAP_NEAREST   4u
+#define NV10_3D_TEX_MIN_NEAREST_MIPMAP_LINEAR   5u
+#define NV10_3D_TEX_MIN_LINEAR_MIPMAP_LINEAR    6u
 
 #define NV10_3D_RC_IN_ALPHA(i)              (0x0260u + 4u * (i))
 #define NV10_3D_RC_IN_RGB(i)                (0x0268u + 4u * (i))
@@ -202,6 +213,9 @@ typedef struct nv11_tex_entry {
     uint32_t  w_log2;
     uint32_t  h_log2;
     uint32_t  bpp;
+    uint32_t  fourcc;
+    uint32_t  mip_count;
+    uint32_t  is_dxt;
     uint32_t  ck_enable;
     uint32_t  ck_low;
     uint32_t  hw_fmt;
@@ -248,6 +262,7 @@ typedef struct nv11_priv {
     uint32_t       faulted;
     uint32_t       traced_first_clear;
     uint32_t       traced_first_draw;
+    uint32_t       force_sw_dxt;
 
     HX_NV11_PGRAPH_DEBUG last_dbg;
 
@@ -368,7 +383,7 @@ void hx_d3d7_nv11_fill_devdesc7(HX_D3DDEVICEDESC7 *d, uint32_t as_tnl) {
     pc.dwMiscCaps           = HX_D3DPMISCCAPS_MASKZ | HX_D3DPMISCCAPS_CULLNONE |
                               HX_D3DPMISCCAPS_CULLCW | HX_D3DPMISCCAPS_CULLCCW;
     pc.dwRasterCaps         = HX_D3DPRASTERCAPS_ZTEST | HX_D3DPRASTERCAPS_SUBPIXEL |
-                              HX_D3DPRASTERCAPS_FOGVERTEX;
+                              HX_D3DPRASTERCAPS_FOGVERTEX | HX_D3DPRASTERCAPS_MIPMAPLODBIAS;
     pc.dwZCmpCaps           = HX_D3DPCMPCAPS_ALL;
     pc.dwSrcBlendCaps       = HX_D3DPBLENDCAPS_ALL;
     pc.dwDestBlendCaps      = HX_D3DPBLENDCAPS_ALL;
@@ -380,10 +395,12 @@ void hx_d3d7_nv11_fill_devdesc7(HX_D3DDEVICEDESC7 *d, uint32_t as_tnl) {
     pc.dwTextureCaps        = HX_D3DPTEXTURECAPS_PERSPECTIVE |
                               HX_D3DPTEXTURECAPS_POW2 |
                               HX_D3DPTEXTURECAPS_ALPHA |
-                              HX_D3DPTEXTURECAPS_TRANSPARENCY;
+                              HX_D3DPTEXTURECAPS_TRANSPARENCY |
+                              HX_D3DPTEXTURECAPS_MIPMAP;
     pc.dwTextureFilterCaps  = HX_D3DPTFILTERCAPS_NEAREST | HX_D3DPTFILTERCAPS_LINEAR |
                               HX_D3DPTFILTERCAPS_MINFPOINT | HX_D3DPTFILTERCAPS_MINFLINEAR |
-                              HX_D3DPTFILTERCAPS_MAGFPOINT | HX_D3DPTFILTERCAPS_MAGFLINEAR;
+                              HX_D3DPTFILTERCAPS_MAGFPOINT | HX_D3DPTFILTERCAPS_MAGFLINEAR |
+                              HX_D3DPTFILTERCAPS_MIPFPOINT | HX_D3DPTFILTERCAPS_MIPFLINEAR;
     pc.dwTextureBlendCaps   = HX_D3DPTBLENDCAPS_DECAL | HX_D3DPTBLENDCAPS_MODULATE |
                               HX_D3DPTBLENDCAPS_MODULATEALPHA | HX_D3DPTBLENDCAPS_COPY |
                               HX_D3DPTBLENDCAPS_ADD;
@@ -857,6 +874,16 @@ static uint32_t nv11_upload_texture(NV11_PRIV *priv, const HX_D3D7_TEX_VIEW *tv)
     if (tv->width > 2048u || tv->height > 2048u) return 0xFFFFFFFFu;
     if (!nv11_is_pow2(tv->width) || !nv11_is_pow2(tv->height)) return 0xFFFFFFFFu;
 
+    uint32_t wl = nv11_log2(tv->width);
+    uint32_t hl = nv11_log2(tv->height);
+    uint32_t max_possible_mips = ((wl > hl) ? wl : hl) + 1u;
+    uint32_t num_mips = (tv->mip_count > 1u) ? tv->mip_count : 1u;
+    if (num_mips > max_possible_mips) num_mips = max_possible_mips;
+    if (num_mips > HX_D3D7_MAX_MIPS)  num_mips = HX_D3D7_MAX_MIPS;
+
+    uint32_t is_s3tc = hx_d3d7_is_s3tc_fourcc(tv->fourcc);
+    uint32_t is_dxt  = (is_s3tc && !priv->force_sw_dxt) ? 1u : 0u;
+
     /* Check cache hit */
     uint32_t oldest_idx = 0u;
     uint32_t oldest_tick = 0xFFFFFFFFu;
@@ -866,7 +893,9 @@ static uint32_t nv11_upload_texture(NV11_PRIV *priv, const HX_D3D7_TEX_VIEW *tv)
         NV11_TEX_ENTRY *e = &priv->tex_cache[i];
         if (e->valid && e->surf == tv->surf && e->src_bits == tv->bits &&
             e->width == tv->width && e->height == tv->height &&
-            e->bpp == tv->bpp && e->ck_enable == tv->ck_enable && e->ck_low == tv->ck_low) {
+            e->bpp == tv->bpp && e->fourcc == tv->fourcc &&
+            e->mip_count == num_mips && e->is_dxt == is_dxt &&
+            e->ck_enable == tv->ck_enable && e->ck_low == tv->ck_low) {
             e->last_used = ++priv->tick;
             return i;
         }
@@ -889,9 +918,19 @@ static uint32_t nv11_upload_texture(NV11_PRIV *priv, const HX_D3D7_TEX_VIEW *tv)
     /* Choose HW format */
     uint32_t hw_fmt = 0u;
     uint32_t dst_bpe = 2u;
-    uint32_t mode = 0u; /* 0=copy16, 1=copy32, 2=565->1555_ck */
+    uint32_t mode = 0u; /* 0=copy16, 1=copy32, 2=565->1555_ck, 3=sw_dxt_argb32, 4=hw_dxt */
 
-    if (tv->bpp == 16u) {
+    if (is_dxt) {
+        if (tv->fourcc == HX_FOURCC_DXT1)      hw_fmt = NV10_3D_TEX_FMT_DXT1;
+        else if (tv->fourcc == HX_FOURCC_DXT3) hw_fmt = NV10_3D_TEX_FMT_DXT3;
+        else if (tv->fourcc == HX_FOURCC_DXT5) hw_fmt = NV10_3D_TEX_FMT_DXT5;
+        else return 0xFFFFFFFFu;
+        mode = 4u;
+    } else if (is_s3tc) {
+        hw_fmt = NV10_3D_TEX_FMT_A8R8G8B8;
+        dst_bpe = 4u;
+        mode = 3u;
+    } else if (tv->bpp == 16u) {
         if (tv->amask == 0xF000u) {
             hw_fmt = NV10_3D_TEX_FMT_A4R4G4B4; dst_bpe = 2u; mode = 0u;
         } else if (tv->amask == 0x8000u) {
@@ -909,51 +948,93 @@ static uint32_t nv11_upload_texture(NV11_PRIV *priv, const HX_D3D7_TEX_VIEW *tv)
         return 0xFFFFFFFFu;
     }
 
-    uint32_t bytes = tv->width * tv->height * dst_bpe;
-    void *vptr = g_hx_d3d7_bridge.nv11_vram_alloc(bytes);
-    if (!vptr) return 0xFFFFFFFFu;
-    uint32_t voff = 0u;
-    if (!g_hx_d3d7_bridge.nv11_ptr_to_offset(vptr, &voff)) {
-        g_hx_d3d7_bridge.nv11_vram_free(vptr);
+    /* Compute NV10 mipmap tree byte offsets (Mesa nouveau_texture.c relayout_texture) */
+    uint32_t mip_offs[HX_D3D7_MAX_MIPS];
+    uint32_t mip_sizes[HX_D3D7_MAX_MIPS];
+    uint32_t offset = 0u;
+    for (uint32_t m = 0u; m < num_mips; m++) {
+        uint32_t mw = tv->width >> m;  if (mw == 0u) mw = 1u;
+        uint32_t mh = tv->height >> m; if (mh == 0u) mh = 1u;
+        uint32_t lvl_sz = is_dxt ? hx_d3d7_s3tc_level_bytes(tv->fourcc, mw, mh)
+                                 : (mw * mh * dst_bpe);
+        if (lvl_sz > 16u) offset = (offset + 63u) & ~63u;
+        mip_offs[m]  = offset;
+        mip_sizes[m] = lvl_sz;
+        offset += lvl_sz;
+    }
+    uint32_t total_bytes = (offset + 63u) & ~63u;
+
+    /* 128-byte aligned base VRAM offset (keep raw_ptr for vram_free) */
+    void *raw_ptr = g_hx_d3d7_bridge.nv11_vram_alloc(total_bytes + 128u);
+    if (!raw_ptr) return 0xFFFFFFFFu;
+    uint32_t raw_off = 0u;
+    if (!g_hx_d3d7_bridge.nv11_ptr_to_offset(raw_ptr, &raw_off)) {
+        g_hx_d3d7_bridge.nv11_vram_free(raw_ptr);
         return 0xFFFFFFFFu;
     }
+    uint32_t aligned_off = (raw_off + 127u) & ~127u;
+    uint8_t *base_ptr = (uint8_t *)raw_ptr + (aligned_off - raw_off);
 
-    uint32_t wl = nv11_log2(tv->width);
-    uint32_t hl = nv11_log2(tv->height);
+    for (uint32_t m = 0u; m < num_mips; m++) {
+        const HX_D3D7_MIP_LEVEL *ml = &tv->mips[m];
+        uint32_t mw = tv->width >> m;  if (mw == 0u) mw = 1u;
+        uint32_t mh = tv->height >> m; if (mh == 0u) mh = 1u;
+        uint8_t *dst_lvl = base_ptr + mip_offs[m];
 
-    if (dst_bpe == 2u) {
-        uint16_t *dst = (uint16_t *)vptr;
-        for (uint32_t y = 0u; y < tv->height; y++) {
-            const uint16_t *row = (const uint16_t *)(tv->bits + (int32_t)y * tv->pitch);
-            for (uint32_t x = 0u; x < tv->width; x++) {
-                uint16_t p = row[x];
-                if (mode == 2u) {
-                    if (p >= (uint16_t)tv->ck_low && p <= (uint16_t)tv->ck_high) {
-                        p = 0x0000u;
-                    } else {
-                        uint32_t r = (p >> 11) & 0x1Fu;
-                        uint32_t g = (p >> 6)  & 0x1Fu;
-                        uint32_t b = p & 0x1Fu;
-                        p = (uint16_t)(0x8000u | (r << 10) | (g << 5) | b);
-                    }
-                } else if (tv->ck_enable && tv->amask == 0x8000u &&
-                           p >= (uint16_t)tv->ck_low && p <= (uint16_t)tv->ck_high) {
-                    p &= 0x7FFFu;
+        if (is_dxt) {
+            if (!ml->bits) continue;
+            hx_d3d_memcpy(dst_lvl, ml->bits, mip_sizes[m]);
+        } else if (mode == 3u) {
+            if (!ml->s3tc_argb) continue;
+            uint32_t mwl = nv11_log2(mw);
+            uint32_t mhl = nv11_log2(mh);
+            uint32_t *dst = (uint32_t *)dst_lvl;
+            for (uint32_t y = 0u; y < mh; y++) {
+                const uint32_t *row = ml->s3tc_argb + y * ml->width;
+                for (uint32_t x = 0u; x < mw; x++) {
+                    dst[nv11_morton_offset(x, y, mwl, mhl)] = row[x];
                 }
-                dst[nv11_morton_offset(x, y, wl, hl)] = p;
             }
-        }
-    } else {
-        uint32_t *dst = (uint32_t *)vptr;
-        for (uint32_t y = 0u; y < tv->height; y++) {
-            const uint32_t *row = (const uint32_t *)(tv->bits + (int32_t)y * tv->pitch);
-            for (uint32_t x = 0u; x < tv->width; x++) {
-                uint32_t p = row[x];
-                if (tv->ck_enable && (p & 0x00FFFFFFu) >= (tv->ck_low & 0x00FFFFFFu) &&
-                    (p & 0x00FFFFFFu) <= (tv->ck_high & 0x00FFFFFFu)) {
-                    p &= 0x00FFFFFFu;
+        } else if (dst_bpe == 2u) {
+            if (!ml->bits) continue;
+            uint32_t mwl = nv11_log2(mw);
+            uint32_t mhl = nv11_log2(mh);
+            uint16_t *dst = (uint16_t *)dst_lvl;
+            for (uint32_t y = 0u; y < mh; y++) {
+                const uint16_t *row = (const uint16_t *)(ml->bits + (int32_t)y * ml->pitch);
+                for (uint32_t x = 0u; x < mw; x++) {
+                    uint16_t p = row[x];
+                    if (mode == 2u) {
+                        if (p >= (uint16_t)tv->ck_low && p <= (uint16_t)tv->ck_high) {
+                            p = 0x0000u;
+                        } else {
+                            uint32_t r = (p >> 11) & 0x1Fu;
+                            uint32_t g = (p >> 6)  & 0x1Fu;
+                            uint32_t b = p & 0x1Fu;
+                            p = (uint16_t)(0x8000u | (r << 10) | (g << 5) | b);
+                        }
+                    } else if (tv->ck_enable && tv->amask == 0x8000u &&
+                               p >= (uint16_t)tv->ck_low && p <= (uint16_t)tv->ck_high) {
+                        p &= 0x7FFFu;
+                    }
+                    dst[nv11_morton_offset(x, y, mwl, mhl)] = p;
                 }
-                dst[nv11_morton_offset(x, y, wl, hl)] = p;
+            }
+        } else {
+            if (!ml->bits) continue;
+            uint32_t mwl = nv11_log2(mw);
+            uint32_t mhl = nv11_log2(mh);
+            uint32_t *dst = (uint32_t *)dst_lvl;
+            for (uint32_t y = 0u; y < mh; y++) {
+                const uint32_t *row = (const uint32_t *)(ml->bits + (int32_t)y * ml->pitch);
+                for (uint32_t x = 0u; x < mw; x++) {
+                    uint32_t p = row[x];
+                    if (tv->ck_enable && (p & 0x00FFFFFFu) >= (tv->ck_low & 0x00FFFFFFu) &&
+                        (p & 0x00FFFFFFu) <= (tv->ck_high & 0x00FFFFFFu)) {
+                        p &= 0x00FFFFFFu;
+                    }
+                    dst[nv11_morton_offset(x, y, mwl, mhl)] = p;
+                }
             }
         }
     }
@@ -966,11 +1047,14 @@ static uint32_t nv11_upload_texture(NV11_PRIV *priv, const HX_D3D7_TEX_VIEW *tv)
     e->w_log2    = wl;
     e->h_log2    = hl;
     e->bpp       = tv->bpp;
+    e->fourcc    = tv->fourcc;
+    e->mip_count = num_mips;
+    e->is_dxt    = is_dxt;
     e->ck_enable = tv->ck_enable;
     e->ck_low    = tv->ck_low;
     e->hw_fmt    = hw_fmt;
-    e->vram_off  = voff;
-    e->vram_ptr  = vptr;
+    e->vram_off  = aligned_off;
+    e->vram_ptr  = raw_ptr;
     e->last_used = ++priv->tick;
     e->valid     = 1u;
     priv->tex_uploads++;
@@ -1115,18 +1199,44 @@ static void nv11_flush_state(HX_D3D7_DEVICE *dev, NV11_PRIV *priv) {
                 uint32_t wrap_s = nv11_map_wrap(dev->tss[s][HX_D3DTSS_ADDRESSU]);
                 uint32_t wrap_t = nv11_map_wrap(dev->tss[s][HX_D3DTSS_ADDRESSV]);
                 uint32_t mag_f  = (dev->tss[s][HX_D3DTSS_MAGFILTER] == HX_D3DTFG_LINEAR) ? 2u : 1u;
-                uint32_t min_f  = (dev->tss[s][HX_D3DTSS_MINFILTER] == HX_D3DTFN_LINEAR) ? 2u : 1u;
+                uint32_t min_lin = (dev->tss[s][HX_D3DTSS_MINFILTER] == HX_D3DTFN_LINEAR) ? 1u : 0u;
+                uint32_t mip_f  = dev->tss[s][HX_D3DTSS_MIPFILTER];
+                uint32_t use_mip = (e->mip_count > 1u && mip_f != HX_D3DTFP_NONE) ? 1u : 0u;
+                uint32_t min_f;
+                if (!use_mip) {
+                    min_f = min_lin ? NV10_3D_TEX_MIN_LINEAR : NV10_3D_TEX_MIN_NEAREST;
+                } else if (mip_f == HX_D3DTFP_LINEAR) {
+                    min_f = min_lin ? NV10_3D_TEX_MIN_LINEAR_MIPMAP_LINEAR
+                                    : NV10_3D_TEX_MIN_NEAREST_MIPMAP_LINEAR;
+                } else {
+                    min_f = min_lin ? NV10_3D_TEX_MIN_LINEAR_MIPMAP_NEAREST
+                                    : NV10_3D_TEX_MIN_NEAREST_MIPMAP_NEAREST;
+                }
 
                 uint32_t tx_fmt = (wrap_t << 28) | (wrap_s << 24) |
                                   (e->h_log2 << 20) | (e->w_log2 << 16) |
                                   (1u << 12) | (5u << 4) |
                                   e->hw_fmt | NV10_3D_TEX_FMT_DMA0;
                 uint32_t tx_flt = (mag_f << 28) | (min_f << 24);
+                uint32_t tx_en  = NV10_3D_TEX_ENABLE_ENABLE;
+
+                if (use_mip) {
+                    uint32_t lod_max = e->mip_count - 1u;
+                    if (lod_max > 15u) lod_max = 15u;
+                    uint32_t lod_min = dev->tss[s][HX_D3DTSS_MAXMIPLEVEL];
+                    if (lod_min > lod_max) lod_min = lod_max;
+                    float bias_f = hx_d3d_u32_to_f(dev->tss[s][HX_D3DTSS_MIPMAPLODBIAS]);
+                    int32_t ibias = (int32_t)(bias_f + (bias_f >= 0.0f ? 0.5f : -0.5f));
+                    ibias = hx_d3d_clampi(ibias, 0, 15);
+                    tx_fmt |= NV10_3D_TEX_FMT_MIPMAP;
+                    tx_flt |= ((uint32_t)ibias & 0xFu) << 8;
+                    tx_en  |= (lod_min << 26) | (lod_max << 14);
+                }
 
                 (void)nv11_emit1(NV10_3D_TEX_FORMAT(s), tx_fmt);
                 (void)nv11_emit1(NV10_3D_TEX_OFFSET(s), e->vram_off);
                 (void)nv11_emit1(NV10_3D_TEX_FILTER(s), tx_flt);
-                (void)nv11_emit1(NV10_3D_TEX_ENABLE(s), NV10_3D_TEX_ENABLE_ENABLE);
+                (void)nv11_emit1(NV10_3D_TEX_ENABLE(s), tx_en);
 
                 priv->bound_tex[s] = idx;
                 has_tex[s] = 1u;
@@ -1321,6 +1431,11 @@ static uint32_t HX_STDCALL nv11_be_init(HX_D3D7_DEVICE *dev) {
                                     HX_NULL, NV11_CREATE_ALWAYS, NV11_FILE_ATTR_NORM, HX_NULL);
         if (priv->trace_h == NV11_INVALID_HANDLE) priv->trace_h = HX_NULL;
         nv11_trace_raw(priv, "NV11_TRACE_START\r\n");
+    }
+    {
+        char swdxt_buf[8];
+        uint32_t sn = GetEnvironmentVariableA("HX_NV11_SWDXT", swdxt_buf, sizeof(swdxt_buf));
+        priv->force_sw_dxt = (sn > 0u && swdxt_buf[0] == '1') ? 1u : 0u;
     }
 
     uint32_t st[16];

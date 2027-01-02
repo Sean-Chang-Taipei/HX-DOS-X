@@ -21,8 +21,23 @@
 /* ============================================================================
  * Pixel Format Helpers
  * ============================================================================ */
-static inline uint32_t read_texel_argb(const HX_D3D7_TEX_VIEW *tv, int32_t tx, int32_t ty) {
-    const uint8_t *row = tv->bits + ty * tv->pitch;
+static inline float sw_fast_log2f(float x) {
+    if (x <= 1e-12f) return -32.0f;
+    union { float f; uint32_t u; } v;
+    v.f = x;
+    int32_t exp = (int32_t)((v.u >> 23) & 0xFFu) - 127;
+    v.u = (v.u & 0x007FFFFFu) | 0x3F800000u; /* mantissa in [1, 2) */
+    float m = v.f - 1.0f;
+    return (float)exp + m * (1.442695f - 0.442695f * m);
+}
+
+static inline uint32_t read_mip_texel_argb(const HX_D3D7_TEX_VIEW *tv,
+                                           const HX_D3D7_MIP_LEVEL *ml,
+                                           int32_t tx, int32_t ty) {
+    if (ml->s3tc_argb) {
+        return ml->s3tc_argb[(uint32_t)ty * ml->width + (uint32_t)tx];
+    }
+    const uint8_t *row = ml->bits + ty * ml->pitch;
     if (tv->bpp == 16u) {
         uint16_t p = ((const uint16_t *)row)[tx];
         uint32_t a, r, g, b;
@@ -76,18 +91,20 @@ static inline int32_t wrap_coord(int32_t c, int32_t dim, uint32_t mode) {
     return m;
 }
 
-static inline void sample_texture(const HX_D3D7_TEX_VIEW *tv,
-                                  float u, float v,
-                                  uint32_t addr_u, uint32_t addr_v,
-                                  uint32_t filter,
-                                  uint32_t *or_r, uint32_t *or_g, uint32_t *or_b, uint32_t *or_a,
-                                  uint32_t *ck_hit) {
-    int32_t w = (int32_t)tv->width;
-    int32_t h = (int32_t)tv->height;
+static inline void sample_mip_level(const HX_D3D7_TEX_VIEW *tv,
+                                    uint32_t level,
+                                    float u, float v,
+                                    uint32_t addr_u, uint32_t addr_v,
+                                    uint32_t is_linear,
+                                    uint32_t *or_r, uint32_t *or_g, uint32_t *or_b, uint32_t *or_a,
+                                    uint32_t *ck_hit) {
+    const HX_D3D7_MIP_LEVEL *ml = &tv->mips[level];
+    int32_t w = (int32_t)ml->width;
+    int32_t h = (int32_t)ml->height;
     float fu = u * (float)w;
     float fv = v * (float)h;
 
-    if (filter == HX_D3DTFG_LINEAR || filter == HX_D3DTFN_LINEAR) {
+    if (is_linear) {
         fu -= 0.5f;
         fv -= 0.5f;
         int32_t ix = (int32_t)fu;
@@ -105,10 +122,10 @@ static inline void sample_texture(const HX_D3D7_TEX_VIEW *tv,
         int32_t iy0 = wrap_coord(iy,     h, addr_v);
         int32_t iy1 = wrap_coord(iy + 1, h, addr_v);
 
-        uint32_t c00 = read_texel_argb(tv, ix0, iy0);
-        uint32_t c10 = read_texel_argb(tv, ix1, iy0);
-        uint32_t c01 = read_texel_argb(tv, ix0, iy1);
-        uint32_t c11 = read_texel_argb(tv, ix1, iy1);
+        uint32_t c00 = read_mip_texel_argb(tv, ml, ix0, iy0);
+        uint32_t c10 = read_mip_texel_argb(tv, ml, ix1, iy0);
+        uint32_t c01 = read_mip_texel_argb(tv, ml, ix0, iy1);
+        uint32_t c11 = read_mip_texel_argb(tv, ml, ix1, iy1);
 
         uint32_t w00 = (uint32_t)((256 - fx) * (256 - fy));
         uint32_t w10 = (uint32_t)(fx * (256 - fy));
@@ -123,10 +140,10 @@ static inline void sample_texture(const HX_D3D7_TEX_VIEW *tv,
                  ((c01 >>  8) & 0xFFu) * w01 + ((c11 >>  8) & 0xFFu) * w11) >> 16;
         *or_b = (( c00        & 0xFFu) * w00 + ( c10        & 0xFFu) * w10 +
                  ( c01        & 0xFFu) * w01 + ( c11        & 0xFFu) * w11) >> 16;
-        if (ck_hit && tv->ck_enable) {
+        if (ck_hit && tv->ck_enable && !ml->s3tc_argb) {
             uint32_t raw = (tv->bpp == 16u)
-                ? (uint32_t)(((const uint16_t *)(tv->bits + iy0 * tv->pitch))[ix0])
-                : (((const uint32_t *)(tv->bits + iy0 * tv->pitch))[ix0]);
+                ? (uint32_t)(((const uint16_t *)(ml->bits + iy0 * ml->pitch))[ix0])
+                : (((const uint32_t *)(ml->bits + iy0 * ml->pitch))[ix0]);
             *ck_hit = (raw >= tv->ck_low && raw <= tv->ck_high) ? 1u : 0u;
         }
     } else {
@@ -136,18 +153,74 @@ static inline void sample_texture(const HX_D3D7_TEX_VIEW *tv,
         if (fv < (float)iy) iy--;
         ix = wrap_coord(ix, w, addr_u);
         iy = wrap_coord(iy, h, addr_v);
-        if (ck_hit && tv->ck_enable) {
+        if (ck_hit && tv->ck_enable && !ml->s3tc_argb) {
             uint32_t raw = (tv->bpp == 16u)
-                ? (uint32_t)(((const uint16_t *)(tv->bits + iy * tv->pitch))[ix])
-                : (((const uint32_t *)(tv->bits + iy * tv->pitch))[ix]);
+                ? (uint32_t)(((const uint16_t *)(ml->bits + iy * ml->pitch))[ix])
+                : (((const uint32_t *)(ml->bits + iy * ml->pitch))[ix]);
             *ck_hit = (raw >= tv->ck_low && raw <= tv->ck_high) ? 1u : 0u;
         }
-        uint32_t c = read_texel_argb(tv, ix, iy);
+        uint32_t c = read_mip_texel_argb(tv, ml, ix, iy);
         *or_a = (c >> 24) & 0xFFu;
         *or_r = (c >> 16) & 0xFFu;
         *or_g = (c >>  8) & 0xFFu;
         *or_b =  c        & 0xFFu;
     }
+}
+
+static inline void sample_texture_lod(const HX_D3D7_TEX_VIEW *tv,
+                                      float u, float v, float lod,
+                                      uint32_t addr_u, uint32_t addr_v,
+                                      uint32_t mag_f, uint32_t min_f, uint32_t mip_f,
+                                      uint32_t max_mip_level, float lod_bias,
+                                      uint32_t *or_r, uint32_t *or_g, uint32_t *or_b, uint32_t *or_a,
+                                      uint32_t *ck_hit) {
+    uint32_t cnt = (tv->mip_count > 0u) ? tv->mip_count : 1u;
+    uint32_t min_l = (max_mip_level >= cnt) ? (cnt - 1u) : max_mip_level;
+    uint32_t max_l = cnt - 1u;
+    uint32_t is_linear = (lod <= 0.0f)
+        ? ((mag_f == HX_D3DTFG_LINEAR) ? 1u : 0u)
+        : ((min_f == HX_D3DTFN_LINEAR) ? 1u : 0u);
+
+    if (cnt <= 1u || mip_f == HX_D3DTFP_NONE) {
+        sample_mip_level(tv, min_l, u, v, addr_u, addr_v, is_linear,
+                         or_r, or_g, or_b, or_a, ck_hit);
+        return;
+    }
+
+    float flod = lod + lod_bias;
+    if (flod < (float)min_l) flod = (float)min_l;
+    if (flod > (float)max_l) flod = (float)max_l;
+
+    if (mip_f == HX_D3DTFP_POINT) {
+        uint32_t lvl = (uint32_t)hx_d3d_clampi((int32_t)(flod + 0.5f), (int32_t)min_l, (int32_t)max_l);
+        sample_mip_level(tv, lvl, u, v, addr_u, addr_v, is_linear,
+                         or_r, or_g, or_b, or_a, ck_hit);
+        return;
+    }
+
+    /* HX_D3DTFP_LINEAR: trilinear blend between l0 and l1 */
+    uint32_t l0 = (uint32_t)hx_d3d_clampi((int32_t)flod, (int32_t)min_l, (int32_t)max_l);
+    uint32_t l1 = (l0 + 1u <= max_l) ? (l0 + 1u) : max_l;
+    uint32_t frac = (uint32_t)hx_d3d_clampi((int32_t)((flod - (float)l0) * 256.0f + 0.5f), 0, 256);
+
+    if (l0 == l1 || frac == 0u) {
+        sample_mip_level(tv, l0, u, v, addr_u, addr_v, is_linear,
+                         or_r, or_g, or_b, or_a, ck_hit);
+        return;
+    }
+
+    uint32_t r0, g0, b0, a0, r1, g1, b1, a1;
+    uint32_t ck0 = 0u, ck1 = 0u;
+    sample_mip_level(tv, l0, u, v, addr_u, addr_v, is_linear,
+                     &r0, &g0, &b0, &a0, ck_hit ? &ck0 : HX_NULL);
+    sample_mip_level(tv, l1, u, v, addr_u, addr_v, is_linear,
+                     &r1, &g1, &b1, &a1, ck_hit ? &ck1 : HX_NULL);
+    uint32_t inv = 256u - frac;
+    *or_r = (r0 * inv + r1 * frac + 128u) >> 8;
+    *or_g = (g0 * inv + g1 * frac + 128u) >> 8;
+    *or_b = (b0 * inv + b1 * frac + 128u) >> 8;
+    *or_a = (a0 * inv + a1 * frac + 128u) >> 8;
+    if (ck_hit) *ck_hit = (frac < 128u) ? ck0 : ck1;
 }
 
 static inline void select_tss_arg(uint32_t arg,
@@ -369,7 +442,8 @@ static inline void shade_and_write(HX_D3D7_DEVICE *dev, int32_t x, int32_t y,
                                    float z, float fog_f,
                                    float dr_f, float dg_f, float db_f, float da_f,
                                    float sr_f, float sg_f, float sb_f,
-                                   float u0, float v0, float u1, float v1) {
+                                   float u0, float v0, float lod0,
+                                   float u1, float v1, float lod1) {
     uint32_t dr = (uint32_t)hx_d3d_clampi((int32_t)(dr_f * 255.0f + 0.5f), 0, 255);
     uint32_t dg = (uint32_t)hx_d3d_clampi((int32_t)(dg_f * 255.0f + 0.5f), 0, 255);
     uint32_t db = (uint32_t)hx_d3d_clampi((int32_t)(db_f * 255.0f + 0.5f), 0, 255);
@@ -396,13 +470,18 @@ static inline void shade_and_write(HX_D3D7_DEVICE *dev, int32_t x, int32_t y,
             uint32_t tci = dev->tss[s][HX_D3DTSS_TEXCOORDINDEX] & 0x7u;
             float su = (tci == 1u) ? u1 : u0;
             float sv = (tci == 1u) ? v1 : v0;
+            float slod = (tci == 1u) ? lod1 : lod0;
             uint32_t ck_hit = 0u;
-            sample_texture(tv, su, sv,
-                           dev->tss[s][HX_D3DTSS_ADDRESSU],
-                           dev->tss[s][HX_D3DTSS_ADDRESSV],
-                           dev->tss[s][HX_D3DTSS_MAGFILTER],
-                           &tr, &tg, &tb, &ta,
-                           dev->rs[HX_D3DRS_COLORKEYENABLE] ? &ck_hit : HX_NULL);
+            sample_texture_lod(tv, su, sv, slod,
+                               dev->tss[s][HX_D3DTSS_ADDRESSU],
+                               dev->tss[s][HX_D3DTSS_ADDRESSV],
+                               dev->tss[s][HX_D3DTSS_MAGFILTER],
+                               dev->tss[s][HX_D3DTSS_MINFILTER],
+                               dev->tss[s][HX_D3DTSS_MIPFILTER],
+                               dev->tss[s][HX_D3DTSS_MAXMIPLEVEL],
+                               hx_d3d_u32_to_f(dev->tss[s][HX_D3DTSS_MIPMAPLODBIAS]),
+                               &tr, &tg, &tb, &ta,
+                               dev->rs[HX_D3DRS_COLORKEYENABLE] ? &ck_hit : HX_NULL);
             if (ck_hit) return;
         }
 
@@ -543,7 +622,7 @@ static void HX_STDCALL sw_draw_point(HX_D3D7_DEVICE *dev, const HX_D3D7_SVERT *v
                     v0->sz, v0->fog,
                     v0->r, v0->g, v0->b, v0->a,
                     v0->sr, v0->sg, v0->sb,
-                    v0->u0, v0->v0, v0->u1, v0->v1);
+                    v0->u0, v0->v0, 0.0f, v0->u1, v0->v1, 0.0f);
 }
 
 static void HX_STDCALL sw_draw_line(HX_D3D7_DEVICE *dev,
@@ -572,9 +651,9 @@ static void HX_STDCALL sw_draw_line(HX_D3D7_DEVICE *dev,
                         v0->sg * it + v1->sg * t,
                         v0->sb * it + v1->sb * t,
                         v0->u0 * it + v1->u0 * t,
-                        v0->v0 * it + v1->v0 * t,
+                        v0->v0 * it + v1->v0 * t, 0.0f,
                         v0->u1 * it + v1->u1 * t,
-                        v0->v1 * it + v1->v1 * t);
+                        v0->v1 * it + v1->v1 * t, 0.0f);
     }
 }
 
@@ -649,6 +728,46 @@ static void HX_STDCALL sw_draw_tri(HX_D3D7_DEVICE *dev,
     float u1w1 = v1->u1 * w1, v1w1 = v1->v1 * w1;
     float u1w2 = v2->u1 * w2, v1w2 = v2->v1 * w2;
 
+    float diw_dx = 0.0f, diw_dy = 0.0f;
+    float du0w_dx = 0.0f, du0w_dy = 0.0f, dv0w_dx = 0.0f, dv0w_dy = 0.0f;
+    float du1w_dx = 0.0f, du1w_dy = 0.0f, dv1w_dx = 0.0f, dv1w_dy = 0.0f;
+    uint32_t need_lod0 = 0u, need_lod1 = 0u;
+    float tw0 = 1.0f, th0 = 1.0f, tw1 = 1.0f, th1 = 1.0f;
+
+    if (has_tex) {
+        float db0_dx = -dy12 * inv_area;
+        float db1_dx = -dy20 * inv_area;
+        float db2_dx = -dy01 * inv_area;
+        float db0_dy =  dx12 * inv_area;
+        float db1_dy =  dx20 * inv_area;
+        float db2_dy =  dx01 * inv_area;
+        diw_dx = db0_dx * w0 + db1_dx * w1 + db2_dx * w2;
+        diw_dy = db0_dy * w0 + db1_dy * w1 + db2_dy * w2;
+
+        if (dev->tex_view[0].locked && dev->tex_view[0].bits &&
+            ((dev->tex_view[0].mip_count > 1u && dev->tss[0][HX_D3DTSS_MIPFILTER] != HX_D3DTFP_NONE) ||
+             dev->tss[0][HX_D3DTSS_MINFILTER] != dev->tss[0][HX_D3DTSS_MAGFILTER])) {
+            need_lod0 = 1u;
+            tw0 = (float)dev->tex_view[0].width;
+            th0 = (float)dev->tex_view[0].height;
+            du0w_dx = db0_dx * u0w0 + db1_dx * u0w1 + db2_dx * u0w2;
+            du0w_dy = db0_dy * u0w0 + db1_dy * u0w1 + db2_dy * u0w2;
+            dv0w_dx = db0_dx * v0w0 + db1_dx * v0w1 + db2_dx * v0w2;
+            dv0w_dy = db0_dy * v0w0 + db1_dy * v0w1 + db2_dy * v0w2;
+        }
+        if (dev->tex_view[1].locked && dev->tex_view[1].bits &&
+            ((dev->tex_view[1].mip_count > 1u && dev->tss[1][HX_D3DTSS_MIPFILTER] != HX_D3DTFP_NONE) ||
+             dev->tss[1][HX_D3DTSS_MINFILTER] != dev->tss[1][HX_D3DTSS_MAGFILTER])) {
+            need_lod1 = 1u;
+            tw1 = (float)dev->tex_view[1].width;
+            th1 = (float)dev->tex_view[1].height;
+            du1w_dx = db0_dx * u1w0 + db1_dx * u1w1 + db2_dx * u1w2;
+            du1w_dy = db0_dy * u1w0 + db1_dy * u1w1 + db2_dy * u1w2;
+            dv1w_dx = db0_dx * v1w0 + db1_dx * v1w1 + db2_dx * v1w2;
+            dv1w_dy = db0_dy * v1w0 + db1_dy * v1w1 + db2_dy * v1w2;
+        }
+    }
+
     float sx0 = (float)x0 + 0.5f;
     float sy0 = (float)y0 + 0.5f;
 
@@ -689,6 +808,7 @@ static void HX_STDCALL sw_draw_tri(HX_D3D7_DEVICE *dev,
                 }
 
                 float tu0 = 0.0f, tv0 = 0.0f, tu1 = 0.0f, tv1 = 0.0f;
+                float lod0 = 0.0f, lod1 = 0.0f;
                 if (has_tex) {
                     float iw = b0 * w0 + b1 * w1 + b2 * w2;
                     float pw = (hx_d3d_fabsf(iw) > 1e-7f) ? (1.0f / iw) : 1.0f;
@@ -696,9 +816,28 @@ static void HX_STDCALL sw_draw_tri(HX_D3D7_DEVICE *dev,
                     tv0 = (b0 * v0w0 + b1 * v0w1 + b2 * v0w2) * pw;
                     tu1 = (b0 * u1w0 + b1 * u1w1 + b2 * u1w2) * pw;
                     tv1 = (b0 * v1w0 + b1 * v1w1 + b2 * v1w2) * pw;
+                    if (need_lod0) {
+                        float dudx = (du0w_dx - tu0 * diw_dx) * pw * tw0;
+                        float dvdx = (dv0w_dx - tv0 * diw_dx) * pw * th0;
+                        float dudy = (du0w_dy - tu0 * diw_dy) * pw * tw0;
+                        float dvdy = (dv0w_dy - tv0 * diw_dy) * pw * th0;
+                        float rx2 = dudx * dudx + dvdx * dvdx;
+                        float ry2 = dudy * dudy + dvdy * dvdy;
+                        lod0 = 0.5f * sw_fast_log2f((rx2 > ry2) ? rx2 : ry2);
+                    }
+                    if (need_lod1) {
+                        float dudx = (du1w_dx - tu1 * diw_dx) * pw * tw1;
+                        float dvdx = (dv1w_dx - tv1 * diw_dx) * pw * th1;
+                        float dudy = (du1w_dy - tu1 * diw_dy) * pw * tw1;
+                        float dvdy = (dv1w_dy - tv1 * diw_dy) * pw * th1;
+                        float rx2 = dudx * dudx + dvdx * dvdx;
+                        float ry2 = dudy * dudy + dvdy * dvdy;
+                        lod1 = 0.5f * sw_fast_log2f((rx2 > ry2) ? rx2 : ry2);
+                    }
                 }
 
-                shade_and_write(dev, x, y, z, fog_f, dr, dg, db, da, sr, sg, sb, tu0, tv0, tu1, tv1);
+                shade_and_write(dev, x, y, z, fog_f, dr, dg, db, da, sr, sg, sb,
+                                tu0, tv0, lod0, tu1, tv1, lod1);
             }
 
             e0 -= dy12;

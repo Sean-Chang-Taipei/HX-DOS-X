@@ -363,6 +363,7 @@ extern HX_BOOL HX_STDCALL CloseHandle(void *h);
 #define SST_TPERSP_ST               (1u << 0)
 #define SST_TMINFILTER              (1u << 1)
 #define SST_TMAGFILTER              (1u << 2)
+#define SST_TLODDITHER              (1u << 4)
 #define SST_TCLAMPS                 (1u << 6)
 #define SST_TCLAMPT                 (1u << 7)
 #define SST_TFMT_P8_ARGB6666        (6u << 8)
@@ -388,6 +389,7 @@ extern HX_BOOL HX_STDCALL CloseHandle(void *h);
 #define SST_TCA_ADD                 (SST_TCA_MONE | SST_TCA_ADD_CLOCAL)
 #define SST_TCA_MULT                (SST_TCA_MCLOCAL | SST_TCA_REV_BLEND)
 
+#define SST_LODBIAS_SHIFT           12u
 #define SST_LOD_S_IS_WIDER          (1u << 20)
 #define SST_LOD_ASPECT_SHIFT        21u
 #define SST_TMIRRORS                (1u << 28)
@@ -432,11 +434,16 @@ static const V2_VID_TIMING g_v2_timings[2] = {
  * ============================================================================ */
 typedef struct v2_tex_slot {
     HX_DDS7  *surf;
+    uint8_t  *src_bits;
+    uint32_t  fourcc;
+    uint32_t  mip_count;
     uint32_t  tmu_addr;       /* byte offset in TMU DRAM (aligned to 8 B) */
     uint32_t  tex_base_addr;  /* virtual LOD 0 addr >> 3 */
     uint32_t  tmu_fmt;        /* SST_TFMT_* */
     uint32_t  lod_bits;       /* SST_LODMIN/MAX + aspect */
+    uint32_t  aspect_bits;
     uint32_t  large_lod;      /* 0..8 */
+    uint32_t  small_lod;      /* large_lod..8 */
     uint32_t  hw_w, hw_h;     /* uploaded pow2 dimensions (1..256) */
     float     s_scale, t_scale;
     uint32_t  last_use;
@@ -1580,46 +1587,61 @@ static uint32_t v2_nearest_pow2_clamped(uint32_t v) {
     return p;
 }
 
+static const uint32_t g_v2_lod_sizes[4][9] = {
+    { 0x10000u, 0x04000u, 0x01000u, 0x00400u, 0x00100u, 0x00040u, 0x00010u, 0x00004u, 0x00004u }, /* 1:1 */
+    { 0x08000u, 0x02000u, 0x00800u, 0x00200u, 0x00080u, 0x00020u, 0x00008u, 0x00004u, 0x00004u }, /* 2:1 */
+    { 0x04000u, 0x01000u, 0x00400u, 0x00100u, 0x00040u, 0x00010u, 0x00008u, 0x00004u, 0x00004u }, /* 4:1 */
+    { 0x02000u, 0x00800u, 0x00200u, 0x00080u, 0x00020u, 0x00010u, 0x00008u, 0x00004u, 0x00004u }  /* 8:1 */
+};
+
 static uint32_t v2_tex_lod0_offset(uint32_t aspect_idx, uint32_t large_lod) {
-    static const uint32_t sizes[4][9] = {
-        { 0x10000u, 0x04000u, 0x01000u, 0x00400u, 0x00100u, 0x00040u, 0x00010u, 0x00004u, 0x00004u }, /* 1:1 */
-        { 0x08000u, 0x02000u, 0x00800u, 0x00200u, 0x00080u, 0x00020u, 0x00008u, 0x00004u, 0x00004u }, /* 2:1 */
-        { 0x04000u, 0x01000u, 0x00400u, 0x00100u, 0x00040u, 0x00010u, 0x00008u, 0x00004u, 0x00004u }, /* 4:1 */
-        { 0x02000u, 0x00800u, 0x00200u, 0x00080u, 0x00020u, 0x00010u, 0x00008u, 0x00004u, 0x00004u }  /* 8:1 */
-    };
     uint32_t sum = 0u;
-    for (uint32_t l = 0u; l < large_lod; l++) sum += sizes[aspect_idx][l];
+    for (uint32_t l = 0u; l < large_lod; l++) sum += g_v2_lod_sizes[aspect_idx][l];
     return sum << 1; /* 16-bit texels = 2 B */
 }
 
-static uint16_t v2_convert_texel(const HX_D3D7_TEX_VIEW *tv, uint32_t sx, uint32_t sy, uint32_t tmu_fmt) {
-    const uint8_t *row = tv->bits + (int32_t)sy * tv->pitch;
+static uint32_t v2_tex_lod_bytes(uint32_t aspect_idx, uint32_t lod) {
+    return g_v2_lod_sizes[aspect_idx][lod] << 1;
+}
+
+static uint16_t v2_convert_mip_texel(const HX_D3D7_TEX_VIEW *tv,
+                                     const HX_D3D7_MIP_LEVEL *ml,
+                                     uint32_t sx, uint32_t sy, uint32_t tmu_fmt) {
     uint32_t a = 255u, r = 0u, g = 0u, b = 0u;
-    if (tv->bpp == 16u) {
-        uint16_t p = ((const uint16_t *)row)[sx];
-        if (tv->amask == 0xF000u) {
-            a = ((p >> 12) & 0xFu) * 17u;
-            r = ((p >> 8)  & 0xFu) * 17u;
-            g = ((p >> 4)  & 0xFu) * 17u;
-            b = (p & 0xFu) * 17u;
-        } else if (tv->amask == 0x8000u) {
-            a = (p & 0x8000u) ? 255u : 0u;
-            r = ((p >> 10) & 0x1Fu) * 255u / 31u;
-            g = ((p >> 5)  & 0x1Fu) * 255u / 31u;
-            b = (p & 0x1Fu) * 255u / 31u;
-        } else if (tv->gmask == 0x03E0u) {
-            r = ((p >> 10) & 0x1Fu) * 255u / 31u;
-            g = ((p >> 5)  & 0x1Fu) * 255u / 31u;
-            b = (p & 0x1Fu) * 255u / 31u;
-        } else {
-            return p; /* Native RGB565 fast path */
-        }
-    } else if (tv->bpp == 32u) {
-        uint32_t p = ((const uint32_t *)row)[sx];
-        a = tv->amask ? ((p >> 24) & 0xFFu) : 255u;
+    if (ml->s3tc_argb) {
+        uint32_t p = ml->s3tc_argb[sy * ml->width + sx];
+        a = (p >> 24) & 0xFFu;
         r = (p >> 16) & 0xFFu;
-        g = (p >> 8)  & 0xFFu;
-        b = p & 0xFFu;
+        g = (p >>  8) & 0xFFu;
+        b =  p        & 0xFFu;
+    } else {
+        const uint8_t *row = ml->bits + (int32_t)sy * ml->pitch;
+        if (tv->bpp == 16u) {
+            uint16_t p = ((const uint16_t *)row)[sx];
+            if (tv->amask == 0xF000u) {
+                a = ((p >> 12) & 0xFu) * 17u;
+                r = ((p >> 8)  & 0xFu) * 17u;
+                g = ((p >> 4)  & 0xFu) * 17u;
+                b = (p & 0xFu) * 17u;
+            } else if (tv->amask == 0x8000u) {
+                a = (p & 0x8000u) ? 255u : 0u;
+                r = ((p >> 10) & 0x1Fu) * 255u / 31u;
+                g = ((p >> 5)  & 0x1Fu) * 255u / 31u;
+                b = (p & 0x1Fu) * 255u / 31u;
+            } else if (tv->gmask == 0x03E0u) {
+                r = ((p >> 10) & 0x1Fu) * 255u / 31u;
+                g = ((p >> 5)  & 0x1Fu) * 255u / 31u;
+                b = (p & 0x1Fu) * 255u / 31u;
+            } else {
+                return p; /* Native RGB565 fast path */
+            }
+        } else if (tv->bpp == 32u) {
+            uint32_t p = ((const uint32_t *)row)[sx];
+            a = tv->amask ? ((p >> 24) & 0xFFu) : 255u;
+            r = (p >> 16) & 0xFFu;
+            g = (p >> 8)  & 0xFFu;
+            b = p & 0xFFu;
+        }
     }
 
     if (tmu_fmt == SST_TFMT_ARGB4444) {
@@ -1633,10 +1655,12 @@ static uint16_t v2_convert_texel(const HX_D3D7_TEX_VIEW *tv, uint32_t sx, uint32
 
 static const V2_TEX_SLOT *v2_bind_texture(uint32_t tmu, const HX_D3D7_TEX_VIEW *tv) {
     if (!tv || !tv->locked || !tv->bits || tv->width == 0u || tv->height == 0u) return HX_NULL;
+    uint32_t mip_cnt = (tv->mip_count > 0u) ? tv->mip_count : 1u;
 
     V2_TEX_SLOT *cache = g_v2.tex_cache[tmu];
     for (uint32_t i = 0u; i < V2_TEX_CACHE_SLOTS; i++) {
-        if (cache[i].surf == tv->surf) {
+        if (cache[i].surf == tv->surf && cache[i].src_bits == tv->bits &&
+            cache[i].fourcc == tv->fourcc && cache[i].mip_count == mip_cnt) {
             cache[i].last_use = g_v2.tex_gen++;
             return &cache[i];
         }
@@ -1649,8 +1673,16 @@ static const V2_TEX_SLOT *v2_bind_texture(uint32_t tmu, const HX_D3D7_TEX_VIEW *
         if (cache[i].last_use < min_use) { min_use = cache[i].last_use; slot_idx = i; }
     }
 
-    uint32_t hw_w = v2_nearest_pow2_clamped(tv->width);
-    uint32_t hw_h = v2_nearest_pow2_clamped(tv->height);
+    /* Skip oversized mip levels (>256) when a mip chain is present */
+    uint32_t base_mip = 0u;
+    while (base_mip + 1u < mip_cnt &&
+           (tv->mips[base_mip].width > 256u || tv->mips[base_mip].height > 256u)) {
+        base_mip++;
+    }
+    const HX_D3D7_MIP_LEVEL *bm = &tv->mips[base_mip];
+
+    uint32_t hw_w = v2_nearest_pow2_clamped(bm->width);
+    uint32_t hw_h = v2_nearest_pow2_clamped(bm->height);
     if (hw_w > hw_h * 8u) hw_h = hw_w >> 3;
     if (hw_h > hw_w * 8u) hw_w = hw_h >> 3;
 
@@ -1661,13 +1693,30 @@ static const V2_TEX_SLOT *v2_bind_texture(uint32_t tmu, const HX_D3D7_TEX_VIEW *
     uint32_t aspect_idx = (lw >= lh) ? (lw - lh) : (lh - lw);
     uint32_t aspect_bits = (aspect_idx << SST_LOD_ASPECT_SHIFT) | ((lw > lh) ? SST_LOD_S_IS_WIDER : 0u);
 
-    uint32_t tmu_fmt = SST_TFMT_RGB565;
-    if (tv->bpp == 16u && tv->amask == 0xF000u)      tmu_fmt = SST_TFMT_ARGB4444;
-    else if (tv->bpp == 16u && tv->amask == 0x8000u) tmu_fmt = SST_TFMT_ARGB1555;
-    else if (tv->bpp == 32u && tv->amask != 0u)      tmu_fmt = SST_TFMT_ARGB4444;
+    uint32_t avail_mips = mip_cnt - base_mip;
+    uint32_t small_lod = large_lod + avail_mips - 1u;
+    if (small_lod > 8u) small_lod = 8u;
 
-    uint32_t byte_sz = (hw_w * hw_h * 2u + 7u) & ~7u;
+    uint32_t tmu_fmt = SST_TFMT_RGB565;
+    if (tv->fourcc == HX_FOURCC_DXT1) {
+        tmu_fmt = SST_TFMT_ARGB1555;
+    } else if (tv->fourcc == HX_FOURCC_DXT3 || tv->fourcc == HX_FOURCC_DXT5) {
+        tmu_fmt = SST_TFMT_ARGB4444;
+    } else if (tv->bpp == 16u && tv->amask == 0xF000u) {
+        tmu_fmt = SST_TFMT_ARGB4444;
+    } else if (tv->bpp == 16u && tv->amask == 0x8000u) {
+        tmu_fmt = SST_TFMT_ARGB1555;
+    } else if (tv->bpp == 32u && tv->amask != 0u) {
+        tmu_fmt = SST_TFMT_ARGB4444;
+    }
+
+    uint32_t byte_sz = 0u;
+    for (uint32_t lod = large_lod; lod <= small_lod; lod++) {
+        byte_sz += v2_tex_lod_bytes(aspect_idx, lod);
+    }
+    byte_sz = (byte_sz + 7u) & ~7u;
     if (byte_sz < 8u) byte_sz = 8u;
+
     uint32_t lod0_off = v2_tex_lod0_offset(aspect_idx, large_lod);
     uint32_t addr = (g_v2.tex_alloc[tmu] + 7u) & ~7u;
 
@@ -1687,38 +1736,55 @@ static const V2_TEX_SLOT *v2_bind_texture(uint32_t tmu, const HX_D3D7_TEX_VIEW *
     }
     g_v2.tex_alloc[tmu] = addr + byte_sz;
 
-    /* Convert into scratch RGB565/ARGB1555/ARGB4444 buffer */
-    for (uint32_t y = 0u; y < hw_h; y++) {
-        uint32_t sy = (y * tv->height) / hw_h;
-        for (uint32_t x = 0u; x < hw_w; x++) {
-            uint32_t sx = (x * tv->width) / hw_w;
-            g_v2_tex_tmp[y * hw_w + x] = v2_convert_texel(tv, sx, sy, tmu_fmt);
-        }
-    }
-
     uint32_t chip_id   = (tmu == 0u) ? V2_CHIP_TMU0 : V2_CHIP_TMU1;
     uint32_t base_addr = (addr - lod0_off) >> 3;
-    uint32_t tlod_dl   = ((large_lod << 2) << 0) | ((8u << 2) << 6) | aspect_bits;
+    uint32_t tlod_dl   = ((large_lod << 2) << 0) | ((small_lod << 2) << 6) | aspect_bits;
 
     v2_pkt1_reg(chip_id, V2_REG_TEXTUREMODE, tmu_fmt);
     v2_pkt1_reg(chip_id, V2_REG_TLOD, tlod_dl);
     v2_pkt1_reg(chip_id, V2_REG_TEXBASEADDR, base_addr);
 
-    uint32_t max_s = (hw_w >> 1);
-    if (max_s < 1u) max_s = 1u;
-    for (uint32_t row = 0u; row < hw_h; row++) {
-        uint32_t tex_off = (tmu << 21) | (large_lod << 17) | (row << 9);
-        const uint32_t *src = (const uint32_t *)(g_v2_tex_tmp + row * hw_w);
-        v2_pkt5_tex(tex_off, max_s, src);
+    for (uint32_t k = 0u; k <= (small_lod - large_lod); k++) {
+        uint32_t lod = large_lod + k;
+        uint32_t lw_k = hw_w >> k; if (lw_k < 1u) lw_k = 1u;
+        uint32_t lh_k = hw_h >> k; if (lh_k < 1u) lh_k = 1u;
+        uint32_t row_stride_u16 = (lw_k + 1u) & ~1u;
+        const HX_D3D7_MIP_LEVEL *ml = &tv->mips[base_mip + k];
+        if (!ml->bits && !ml->s3tc_argb) continue;
+
+        for (uint32_t y = 0u; y < lh_k; y++) {
+            uint32_t sy = (y * ml->height) / lh_k;
+            uint16_t *dst_row = g_v2_tex_tmp + y * row_stride_u16;
+            for (uint32_t x = 0u; x < lw_k; x++) {
+                uint32_t sx = (x * ml->width) / lw_k;
+                dst_row[x] = v2_convert_mip_texel(tv, ml, sx, sy, tmu_fmt);
+            }
+            if (lw_k == 1u) {
+                dst_row[1] = dst_row[0];
+            }
+        }
+
+        uint32_t nwords = row_stride_u16 >> 1;
+        if (nwords < 1u) nwords = 1u;
+        for (uint32_t row = 0u; row < lh_k; row++) {
+            uint32_t tex_off = (tmu << 21) | (lod << 17) | (row << 9);
+            const uint32_t *src = (const uint32_t *)(g_v2_tex_tmp + row * row_stride_u16);
+            v2_pkt5_tex(tex_off, nwords, src);
+        }
     }
 
     V2_TEX_SLOT *sl = &cache[slot_idx];
     sl->surf          = tv->surf;
+    sl->src_bits      = tv->bits;
+    sl->fourcc        = tv->fourcc;
+    sl->mip_count     = mip_cnt;
     sl->tmu_addr      = addr;
     sl->tex_base_addr = base_addr;
     sl->tmu_fmt       = tmu_fmt;
-    sl->lod_bits      = ((large_lod << 2) << 0) | ((large_lod << 2) << 6) | aspect_bits;
+    sl->aspect_bits   = aspect_bits;
+    sl->lod_bits      = ((large_lod << 2) << 0) | ((small_lod << 2) << 6) | aspect_bits;
     sl->large_lod     = large_lod;
+    sl->small_lod     = small_lod;
     sl->hw_w          = hw_w;
     sl->hw_h          = hw_h;
     sl->s_scale       = (hw_w >= hw_h) ? 256.0f : (256.0f * (float)hw_w / (float)hw_h);
@@ -1756,11 +1822,30 @@ static uint32_t v2_addr_bits(uint32_t u_addr, uint32_t v_addr, uint32_t *out_tlo
     return m;
 }
 
-static uint32_t v2_filter_bits(const HX_D3D7_DEVICE *dev, uint32_t stage) {
+static uint32_t v2_filter_bits(const HX_D3D7_DEVICE *dev, uint32_t stage, const V2_TEX_SLOT *ts) {
     uint32_t f = 0u;
     if (dev->tss[stage][HX_D3DTSS_MINFILTER] == HX_D3DTFN_LINEAR) f |= SST_TMINFILTER;
     if (dev->tss[stage][HX_D3DTSS_MAGFILTER] == HX_D3DTFG_LINEAR) f |= SST_TMAGFILTER;
+    if (dev->tss[stage][HX_D3DTSS_MIPFILTER] == HX_D3DTFP_LINEAR &&
+        ts && ts->small_lod > ts->large_lod) {
+        f |= SST_TLODDITHER;
+    }
     return f;
+}
+
+static uint32_t v2_build_tlod(const HX_D3D7_DEVICE *dev, uint32_t stage,
+                              const V2_TEX_SLOT *ts, uint32_t le) {
+    uint32_t mip_f   = dev->tss[stage][HX_D3DTSS_MIPFILTER];
+    uint32_t max_mip = dev->tss[stage][HX_D3DTSS_MAXMIPLEVEL];
+    uint32_t lod_min = ts->large_lod + max_mip;
+    if (lod_min > ts->small_lod) lod_min = ts->small_lod;
+    uint32_t lod_max = (mip_f == HX_D3DTFP_NONE) ? lod_min : ts->small_lod;
+    float bias_f = hx_d3d_u32_to_f(dev->tss[stage][HX_D3DTSS_MIPMAPLODBIAS]);
+    int32_t lb = (int32_t)(bias_f * 4.0f);
+    lb = hx_d3d_clampi(lb, -32, 31);
+    return ((lod_min << 2) << 0) | ((lod_max << 2) << 6) |
+           (((uint32_t)lb & 0x3Fu) << SST_LODBIAS_SHIFT) |
+           ts->aspect_bits | le;
 }
 
 HX_NO_SSE static void v2_flush_state(HX_D3D7_DEVICE *dev) {
@@ -1844,11 +1929,11 @@ HX_NO_SSE static void v2_flush_state(HX_D3D7_DEVICE *dev) {
         /* TMU1 (stage 1 upstream) */
         if (s1_on) {
             uint32_t le1 = 0u;
-            uint32_t tm1 = SST_TPERSP_ST | ts1->tmu_fmt | v2_filter_bits(dev, 1u) |
+            uint32_t tm1 = SST_TPERSP_ST | ts1->tmu_fmt | v2_filter_bits(dev, 1u, ts1) |
                            v2_addr_bits(dev->tss[1][HX_D3DTSS_ADDRESSU], dev->tss[1][HX_D3DTSS_ADDRESSV], &le1) |
                            SST_TC_REPLACE | SST_TCA_REPLACE;
             v2_pkt1_reg(V2_CHIP_TMU1, V2_REG_TEXTUREMODE, tm1);
-            v2_pkt1_reg(V2_CHIP_TMU1, V2_REG_TLOD, ts1->lod_bits | le1);
+            v2_pkt1_reg(V2_CHIP_TMU1, V2_REG_TLOD, v2_build_tlod(dev, 1u, ts1, le1));
             v2_pkt1_reg(V2_CHIP_TMU1, V2_REG_TEXBASEADDR, ts1->tex_base_addr);
         } else {
             v2_pkt1_reg(V2_CHIP_TMU1, V2_REG_TEXTUREMODE, SST_TC_PASS | SST_TCA_PASS);
@@ -1866,11 +1951,11 @@ HX_NO_SSE static void v2_flush_state(HX_D3D7_DEVICE *dev) {
             else if (aop1 == HX_D3DTOP_DISABLE) tca0 = SST_TCA_REPLACE;
         }
         uint32_t le0 = 0u;
-        uint32_t tm0 = SST_TPERSP_ST | ts0->tmu_fmt | v2_filter_bits(dev, 0u) |
+        uint32_t tm0 = SST_TPERSP_ST | ts0->tmu_fmt | v2_filter_bits(dev, 0u, ts0) |
                        v2_addr_bits(dev->tss[0][HX_D3DTSS_ADDRESSU], dev->tss[0][HX_D3DTSS_ADDRESSV], &le0) |
                        tc0 | tca0;
         v2_pkt1_reg(V2_CHIP_TMU0, V2_REG_TEXTUREMODE, tm0);
-        v2_pkt1_reg(V2_CHIP_TMU0, V2_REG_TLOD, ts0->lod_bits | le0);
+        v2_pkt1_reg(V2_CHIP_TMU0, V2_REG_TLOD, v2_build_tlod(dev, 0u, ts0, le0));
         v2_pkt1_reg(V2_CHIP_TMU0, V2_REG_TEXBASEADDR, ts0->tex_base_addr);
 
         /* FBI combine with iterated diffuse RGBA */
@@ -2156,7 +2241,7 @@ void hx_d3d7_v2_fill_devdesc7(HX_D3DDEVICEDESC7 *d) {
     pc.dwMiscCaps           = HX_D3DPMISCCAPS_MASKZ | HX_D3DPMISCCAPS_CULLNONE |
                               HX_D3DPMISCCAPS_CULLCW | HX_D3DPMISCCAPS_CULLCCW;
     pc.dwRasterCaps         = HX_D3DPRASTERCAPS_ZTEST | HX_D3DPRASTERCAPS_SUBPIXEL |
-                              HX_D3DPRASTERCAPS_FOGVERTEX;
+                              HX_D3DPRASTERCAPS_FOGVERTEX | HX_D3DPRASTERCAPS_MIPMAPLODBIAS;
     pc.dwZCmpCaps           = HX_D3DPCMPCAPS_ALL;
     pc.dwSrcBlendCaps       = HX_D3DPBLENDCAPS_ALL;
     pc.dwDestBlendCaps      = HX_D3DPBLENDCAPS_ALL;
@@ -2168,10 +2253,12 @@ void hx_d3d7_v2_fill_devdesc7(HX_D3DDEVICEDESC7 *d) {
     pc.dwTextureCaps        = HX_D3DPTEXTURECAPS_PERSPECTIVE |
                               HX_D3DPTEXTURECAPS_POW2 |
                               HX_D3DPTEXTURECAPS_ALPHA |
-                              HX_D3DPTEXTURECAPS_TRANSPARENCY;
+                              HX_D3DPTEXTURECAPS_TRANSPARENCY |
+                              HX_D3DPTEXTURECAPS_MIPMAP;
     pc.dwTextureFilterCaps  = HX_D3DPTFILTERCAPS_NEAREST | HX_D3DPTFILTERCAPS_LINEAR |
                               HX_D3DPTFILTERCAPS_MINFPOINT | HX_D3DPTFILTERCAPS_MINFLINEAR |
-                              HX_D3DPTFILTERCAPS_MAGFPOINT | HX_D3DPTFILTERCAPS_MAGFLINEAR;
+                              HX_D3DPTFILTERCAPS_MAGFPOINT | HX_D3DPTFILTERCAPS_MAGFLINEAR |
+                              HX_D3DPTFILTERCAPS_MIPFPOINT | HX_D3DPTFILTERCAPS_MIPFLINEAR;
     pc.dwTextureBlendCaps   = HX_D3DPTBLENDCAPS_DECAL | HX_D3DPTBLENDCAPS_MODULATE |
                               HX_D3DPTBLENDCAPS_MODULATEALPHA | HX_D3DPTBLENDCAPS_COPY |
                               HX_D3DPTBLENDCAPS_ADD;

@@ -117,6 +117,7 @@ static inline uint32_t hx_d3d_fvf_stride(uint32_t fvf) {
  * ============================================================================ */
 #define HX_D3D7_MAX_LIGHTS     8u
 #define HX_D3D7_MAX_STAGES     2u
+#define HX_D3D7_MAX_MIPS       12u
 #define HX_D3D7_MAX_CLIP_VERTS 16u
 #define HX_D3D7_BATCH_VERTS    1024u
 #define HX_D3D7_MAX_STATEBLOCKS 32u
@@ -163,6 +164,16 @@ typedef struct hx_d3d7_svert {
     float u1, v1;
 } HX_D3D7_SVERT;
 
+/* Locked mipmap level snapshot */
+typedef struct hx_d3d7_mip_level {
+    HX_DDS7  *surf;
+    uint8_t  *bits;
+    int32_t   pitch;
+    uint32_t  width;
+    uint32_t  height;
+    uint32_t *s3tc_argb; /* decoded ARGB8888 buffer for SW/V2 or SWDXT */
+} HX_D3D7_MIP_LEVEL;
+
 /* Locked texture surface snapshot */
 typedef struct hx_d3d7_tex_view {
     HX_DDS7  *surf;
@@ -175,6 +186,10 @@ typedef struct hx_d3d7_tex_view {
     uint32_t  ck_enable;
     uint32_t  ck_low, ck_high;
     uint32_t  locked;
+    uint32_t  pf_flags;
+    uint32_t  fourcc;
+    uint32_t  mip_count;
+    HX_D3D7_MIP_LEVEL mips[HX_D3D7_MAX_MIPS];
 } HX_D3D7_TEX_VIEW;
 
 /* Locked render target / Z-buffer snapshot */
@@ -285,6 +300,10 @@ struct hx_d3d7_device {
     /* StateBlock table (lazily VirtualAlloc'd on first use) */
     HX_D3D7_STATEBLOCK        *stateblocks;
     uint32_t                   recording_sb; /* 0 = idle, 1..MAX_STATEBLOCKS */
+
+    /* Persistent per-stage S3TC decode scratch buffers */
+    uint32_t                  *s3tc_buf[HX_D3D7_MAX_STAGES];
+    uint32_t                   s3tc_cap[HX_D3D7_MAX_STAGES]; /* bytes */
 };
 
 /* ============================================================================
@@ -320,6 +339,12 @@ void hx_d3d7_draw_primitives(HX_D3D7_DEVICE *dev,
 
 /* hx_d3d7_com.c */
 extern HX_DD7_D3D_BRIDGE g_hx_d3d7_bridge;
+
+/* hx_d3d7_s3tc.c */
+uint32_t hx_d3d7_is_s3tc_fourcc(uint32_t fourcc);
+uint32_t hx_d3d7_s3tc_level_bytes(uint32_t fourcc, uint32_t w, uint32_t h);
+void     hx_d3d7_decode_s3tc_argb8888(uint32_t fourcc, uint32_t w, uint32_t h,
+                                      const uint8_t *src, uint32_t *dst);
 
 /* hx_d3d7_sw.c */
 extern const HX_D3D7_BACKEND_OPS g_hx_d3d7_sw_backend;

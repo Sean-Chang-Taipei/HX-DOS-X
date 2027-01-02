@@ -52,10 +52,14 @@ Consolidated backlog of enhancements, compatibility fixes, and SDK features prio
     - DirectDraw 2D: `ddraw/{ddex1..ddex5,donuts,ddoverlay,stretch,wormhole}`
 - [x] **`StateBlock` Support** *(Complete — Verified in QEMU 66/66 & Real-HW `STENCIL.EXE` PASS)*:
   - Implemented `BeginStateBlock` / `EndStateBlock` / `CreateStateBlock` (`ALL` / `PIXELSTATE` / `VERTEXSTATE`) / `ApplyStateBlock` / `CaptureStateBlock` / `DeleteStateBlock` in [`SrcEmu/D3DIM700/hx_d3d7_com.c`](../SrcEmu/D3DIM700/hx_d3d7_com.c) (32 lazily-allocated slots, proper texture `AddRef`/`Release`; QEMU `M4A_STATEBLOCK=PASS`).
+- [x] **Mipmap Chains + Auto-LOD Bilinear/Trilinear Filtering & S3TC/DXT1–DXT5** *(Complete — Verified in QEMU 68/68 & Real-HW Pentium III 500MHz + NV11 & Voodoo2)*:
+  - Extended `DDDRAW.DLL` ([`SrcEmu/DDDRAW/SURFACE.ASM`](../SrcEmu/DDDRAW/SURFACE.ASM)) to accept `DXT1`/`DXT3`/`DXT5` FourCC surfaces in cached `DDSCAPS_SYSTEMMEMORY` (preserving `GetFourCCCodes` count=4 for `M3D_API`) and auto-compute `dwMipMapCount` when omitted.
+  - Added freestanding zero-SSE2 S3TC decoder ([`SrcEmu/D3DIM700/hx_d3d7_s3tc.c`](../SrcEmu/D3DIM700/hx_d3d7_s3tc.c)) and multi-level mipmap sync (`HX_D3D7_TEX_VIEW.mips[12]`, 8 formats in `EnumTextureFormats`) in [`SrcEmu/D3DIM700/hx_d3d7_com.c`](../SrcEmu/D3DIM700/hx_d3d7_com.c).
+  - Implemented auto-LOD + trilinear + S3TC across all 3 backends: **SW-SSE1** ([`SrcEmu/D3DIM700/hx_d3d7_sw.c`](../SrcEmu/D3DIM700/hx_d3d7_sw.c), zero-`libm` IEEE-754 `log2` + screen-space UV derivatives), **NV11 HW** ([`SrcEmu/D3DIM700/hx_d3d7_nv11.c`](../SrcEmu/D3DIM700/hx_d3d7_nv11.c), native linear `DXT1/3/5` + Morton mipmap tree with 64B sub-level & 128B base alignment + `HX_NV11_SWDXT=1` fallback), and **Voodoo2 HW** ([`SrcEmu/D3DIM700/hx_d3d7_v2.c`](../SrcEmu/D3DIM700/hx_d3d7_v2.c), contiguous TMU mipmap upload + `tLOD` + `SST_TLODDITHER` + S3TC auto-decode to `ARGB1555`/`ARGB4444`).
+  - Added freestanding 60Hz VSync (`DDFLIP_WAIT`) dual-GPU verifier & 3D corridor showcase [`tools/hx_mipdxt/mipdxt.c`](../tools/hx_mipdxt/mipdxt.c) (`MIPDXT.EXE`, 0 SSE2).
+  - Real-HW verified: **NV11** (`MIP_DIFF=0`, `DXT_DIFF=1`, `PGRAPH_INTR=0x00000000`, `END_INTR=0x00000000`, `59.9 FPS`, `MIPDXT_RESULT=PASS`), **Voodoo2** (`V2_CLK=90`, `HOLES=0`, `SWAPS=361`, `60.2 FPS`, `MIPDXT_RESULT=PASS`), **SW-SSE1** (`1.6 FPS`, `MIPDXT_RESULT=PASS`); QEMU `M4A_MIPMAP=PASS` & `M4A_S3TC=PASS` (68/68).
 - [ ] **Optional D3D7 Extensions (as needed by target games/samples)**:
-  - S3TC / DXT1–DXT5 compressed texture decoding/support.
   - Cubic Environment Map (for NV11 `envcube` / `spheremap`).
-  - Mipmap auto-LOD selection.
 
 ---
 

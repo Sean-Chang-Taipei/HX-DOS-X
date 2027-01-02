@@ -10,6 +10,7 @@ set(D3DIM700_C_SOURCES
     hx_d3d7_com.c
     hx_d3d7_math.c
     hx_d3d7_clip.c
+    hx_d3d7_s3tc.c
     hx_d3d7_sw.c
     hx_d3d7_v2.c
     hx_d3d7_nv11.c

@@ -2658,11 +2658,16 @@ ifdef ?HX_DDRAW_ACCEL
 					.endif
 				.endif
 				.if ([esi].DDSURFACEDESC.ddpfPixelFormat.dwFlags & DDPF_FOURCC)
-					invoke hx_ddraw_is_supported_fourcc, [esi].DDSURFACEDESC.ddpfPixelFormat.dwFourCC
-					.if (!eax)
-						jmp error2
+					mov eax, [esi].DDSURFACEDESC.ddpfPixelFormat.dwFourCC
+					.if (eax == 31545844h || eax == 33545844h || eax == 35545844h)
+						mov bFourCC, 1
+					.else
+						invoke hx_ddraw_is_supported_fourcc, eax
+						.if (!eax)
+							jmp error2
+						.endif
+						mov bFourCC, 1
 					.endif
-					mov bFourCC, 1
 				.endif
 endif
 			.else
@@ -2684,6 +2689,32 @@ endif
 						mov [ebx].DDSF.lPitch, eax
 					.endif
 					mov [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount, 12
+				.elseif (eax == 31545844h || eax == 33545844h || eax == 35545844h) ; 'DXT1'/'DXT3'/'DXT5'
+					push edx
+					mov ecx, [ebx].DDSF.dwWidth
+					add ecx, 3
+					shr ecx, 2
+					.if (!ecx)
+						mov ecx, 1
+					.endif
+					mov edx, [ebx].DDSF.dwHeight
+					add edx, 3
+					shr edx, 2
+					.if (!edx)
+						mov edx, 1
+					.endif
+					push eax
+					mov eax, ecx
+					mul edx
+					pop ecx
+					.if (ecx == 31545844h)
+						shl eax, 3
+					.else
+						shl eax, 4
+					.endif
+					pop edx
+					mov [ebx].DDSF.lPitch, eax
+					mov [ebx].DDSF.ddpfPixelFormat.dwRGBBitCount, 0
 				.else ; 'YUY2' / 'UYVY'
 					.if (![ebx].DDSF.lPitch)
 						mov eax, [ebx].DDSF.dwWidth
@@ -2728,18 +2759,45 @@ ifdef ?HX_DDRAW_ACCEL
 				or edx, DDSCAPS_VIDEOMEMORY
 			.endif
 		.endif
+		.if (bFourCC)
+			mov eax, [ebx].DDSF.ddpfPixelFormat.dwFourCC
+			.if (eax == 31545844h || eax == 33545844h || eax == 35545844h)
+				; Keep S3TC/DXT textures in cached SDRAM with exact linear block size
+				and edx, not (DDSCAPS_VIDEOMEMORY or DDSCAPS_LOCALVIDMEM)
+				or edx, DDSCAPS_SYSTEMMEMORY
+			.endif
+		.endif
+		.if ((edx & DDSCAPS_MIPMAP) && (edx & DDSCAPS_COMPLEX) && !(edx & DDSCAPS_FLIP) && ![ebx].DDSF.dwMipMapCount)
+			mov eax, [ebx].DDSF.dwWidth
+			.if ([ebx].DDSF.dwHeight > eax)
+				mov eax, [ebx].DDSF.dwHeight
+			.endif
+			mov ecx, 1
+			.while (eax > 1)
+				shr eax, 1
+				inc ecx
+			.endw
+			mov [ebx].DDSF.dwMipMapCount, ecx
+		.endif
 endif
 		mov [ebx].DDSF.ddsCaps.dwCaps, edx
 ifdef ?HX_DDRAW_ACCEL
-		mov eax, [ebx].DDSF.dwHeight
-		mul [ebx].DDSF.lPitch
 		.if (bFourCC)
 			mov ecx, [ebx].DDSF.ddpfPixelFormat.dwFourCC
-			.if (ecx == 32315659h || ecx == 30323449h)
-				mov ecx, eax
-				shr ecx, 1
-				add eax, ecx
+			.if (ecx == 31545844h || ecx == 33545844h || ecx == 35545844h)
+				mov eax, [ebx].DDSF.lPitch
+			.else
+				mov eax, [ebx].DDSF.dwHeight
+				mul [ebx].DDSF.lPitch
+				.if (ecx == 32315659h || ecx == 30323449h)
+					mov ecx, eax
+					shr ecx, 1
+					add eax, ecx
+				.endif
 			.endif
+		.else
+			mov eax, [ebx].DDSF.dwHeight
+			mul [ebx].DDSF.lPitch
 		.endif
 		mov dwAllocBytes, eax
 		mov edx, [ebx].DDSF.ddsCaps.dwCaps
